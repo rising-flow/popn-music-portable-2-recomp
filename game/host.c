@@ -13,6 +13,8 @@
 #include <psprecomp/render.h>
 #include <psprecomp/window.h>
 
+#include "popn_input.h"
+
 #include <SDL.h>
 
 #include <ctype.h>
@@ -80,14 +82,17 @@ static int resolve_data_dir(const char *explicit_dir, char *out, size_t cap) {
     return 0;
 }
 
-static int resolve_keymap_path(const char *explicit_path, char *out, size_t cap) {
+static int resolve_config_file(const char *explicit_path, const char *filename, char *out, size_t cap) {
     if (explicit_path && *explicit_path && is_file(explicit_path)) {
         snprintf(out, cap, "%s", explicit_path);
         return 1;
     }
     char exe_dir[1024];
     get_exe_dir(exe_dir, sizeof exe_dir);
-    const char *cands[] = { "keymap.txt", "../../keymap.txt", NULL };
+    char rel1[256], rel2[256];
+    snprintf(rel1, sizeof rel1, "%s", filename);
+    snprintf(rel2, sizeof rel2, "../../%s", filename);
+    const char *cands[] = { rel1, rel2, NULL };
     for (int i = 0; cands[i]; i++) {
         if (is_file(cands[i])) { snprintf(out, cap, "%s", cands[i]); return 1; }
         if (exe_dir[0]) {
@@ -97,6 +102,14 @@ static int resolve_keymap_path(const char *explicit_path, char *out, size_t cap)
         }
     }
     return 0;
+}
+
+static int resolve_keymap_path(const char *explicit_path, char *out, size_t cap) {
+    return resolve_config_file(explicit_path, "keymap.txt", out, cap);
+}
+
+static int resolve_controls_path(const char *explicit_path, char *out, size_t cap) {
+    return resolve_config_file(explicit_path, "controls.cfg", out, cap);
 }
 
 /* Parse keymap.txt (lines of `action=key`, ignoring `#` comments and blanks)
@@ -179,13 +192,17 @@ static void print_help(const char *argv0) {
         "Pop'n Music Portable 2 (ULJM05959) - Native Windows x64 Recomp MVP\n"
         "Usage: %s [options]\n"
         "  --data <dir>          Data folder with disc/, module/eboot.elf, ms/ (default: auto-detected)\n"
-        "  --keymap <file>       Keyboard config file (default: auto-detected keymap.txt)\n"
+        "  --keymap <file>       Traditional/menu keyboard config file (default: auto-detected keymap.txt)\n"
+        "  --controls <file>     Unified Arcade+HID controls config (default: auto-detected controls.cfg)\n"
         "  --scale <1..4>        Window scale multiplier (default: 2 -> 960x544; internal stays 1x)\n"
         "  --renderer <name>     vulkan | software | null (default: vulkan, fallback: software)\n"
         "  --frames <N>          Stop after N vblanks (bring-up / automated testing)\n"
         "  --capture <out.ppm>   Save framebuffer PPM when --frames is reached\n"
         "  --timeout <sec>       Watchdog timeout in seconds (0 = disabled)\n"
         "  --test-keymap <file>  Validate keymap file with SDL2 and exit\n"
+        "  --test-controls       Run automated dual-input (Traditional + Arcade + HID) self-tests\n"
+        "  --list-controllers    List connected Traditional & Arcade HID controllers and exit\n"
+        "  --monitor-hid <sec>   List controllers and print live raw HID button presses for N seconds\n"
         "  --help                Show this help\n",
         argv0
     );
@@ -194,9 +211,13 @@ static void print_help(const char *argv0) {
 int main(int argc, char **argv) {
     const char *data_arg    = NULL;
     const char *keymap_arg  = NULL;
+    const char *controls_arg = NULL;
     const char *renderer    = "vulkan";
     const char *capture     = NULL;
     const char *test_km     = NULL;
+    int test_controls       = 0;
+    int list_ctrls          = 0;
+    int monitor_hid_sec     = 0;
     int scale               = 2;
     int max_frames          = 0;
 
@@ -211,6 +232,8 @@ int main(int argc, char **argv) {
             data_arg = argv[++i];
         } else if (!strcmp(argv[i], "--keymap") && i + 1 < argc) {
             keymap_arg = argv[++i];
+        } else if (!strcmp(argv[i], "--controls") && i + 1 < argc) {
+            controls_arg = argv[++i];
         } else if (!strcmp(argv[i], "--scale") && i + 1 < argc) {
             scale = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--renderer") && i + 1 < argc) {
@@ -223,10 +246,34 @@ int main(int argc, char **argv) {
             g_watchdog_sec = (unsigned)atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--test-keymap") && i + 1 < argc) {
             test_km = argv[++i];
+        } else if (!strcmp(argv[i], "--test-controls")) {
+            test_controls = 1;
+        } else if (!strcmp(argv[i], "--list-controllers")) {
+            list_ctrls = 1;
+        } else if (!strcmp(argv[i], "--monitor-hid") && i + 1 < argc) {
+            list_ctrls = 1;
+            monitor_hid_sec = atoi(argv[++i]);
         } else {
             fprintf(stderr, "popn2: unknown option '%s' (use --help)\n", argv[i]);
             return 2;
         }
+    }
+
+    if (test_controls) {
+        char ctrl_path[1200] = "";
+        int found = resolve_controls_path(controls_arg, ctrl_path, sizeof ctrl_path);
+        return popn_input_run_self_tests(found ? ctrl_path : NULL);
+    }
+
+    if (list_ctrls) {
+        popn_input_config ctrl_cfg;
+        char ctrl_path[1200] = "";
+        if (resolve_controls_path(controls_arg, ctrl_path, sizeof ctrl_path)) {
+            popn_input_load_config(&ctrl_cfg, ctrl_path, 1);
+        } else {
+            popn_input_default_config(&ctrl_cfg);
+        }
+        return popn_input_list_controllers(&ctrl_cfg, monitor_hid_sec);
     }
 
     if (test_km) {
@@ -290,6 +337,23 @@ int main(int argc, char **argv) {
     if (psp_render_select(renderer) != 0) {
         fprintf(stderr, "popn2: unknown renderer '%s', falling back to software\n", renderer);
         psp_render_select("software");
+    }
+
+    /* Load unified Pop'n Arcade + HID controls BEFORE psp_window_start() so the
+     * joystick classifier is active when SDL enumerates connected controllers. */
+    {
+        popn_input_config ctrl_cfg;
+        char ctrl_path[1200] = "";
+        if (resolve_controls_path(controls_arg, ctrl_path, sizeof ctrl_path)) {
+            int bad = popn_input_load_config(&ctrl_cfg, ctrl_path, 1);
+            if (bad > 0) {
+                fprintf(stderr, "popn2: warning: %d invalid entries in %s\n", bad, ctrl_path);
+            }
+        } else {
+            popn_input_default_config(&ctrl_cfg);
+            fprintf(stdout, "popn2: no controls.cfg found, using built-in Arcade defaults (CFVGBHNJM + HID)\n");
+        }
+        popn_input_install(&ctrl_cfg);
     }
 
     if (psp_window_start("Pop'n Music Portable 2 (ULJM05959)", scale) != 0) {

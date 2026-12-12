@@ -1,3 +1,44 @@
+diff --git a/include/psprecomp/window.h b/include/psprecomp/window.h
+index 35ef819..819891c 100644
+--- a/include/psprecomp/window.h
++++ b/include/psprecomp/window.h
+@@ -141,4 +141,36 @@ uint32_t psp_window_keymap_bits(const uint8_t *ks, int alt, int *stick_dir, uint
+  * (center); any non-128 value overrides the analog axis. */
+ void psp_window_set_touch_state(uint32_t buttons, uint8_t lx, uint8_t ly, uint32_t triggers);
+ 
++/* Raw HID joystick snapshot + host input hook (generic extension for arcade /
++ * custom HID controllers and context-aware input translation). */
++#define PSP_MAX_RAW_JOYS 8
++typedef struct {
++    int32_t     instance_id;
++    uint16_t    vid;
++    uint16_t    pid;
++    char        name[128];
++    int         is_gamecontroller;
++    int         num_buttons;
++    int         num_axes;
++    int         num_hats;
++    uint32_t    buttons_lo;   /* raw buttons 0..31 */
++    uint32_t    buttons_hi;   /* raw buttons 32..63 */
++    uint8_t     hat0;         /* SDL_HAT_* bitmask for hat 0 */
++    int16_t     axes[8];      /* raw axes 0..7 */
++} psp_raw_joy_state;
++
++typedef int (*psp_joy_classify_fn)(const char *name, uint16_t vid, uint16_t pid,
++                                   int is_gamecontroller, int num_buttons);
++void psp_window_set_joy_classifier(psp_joy_classify_fn fn);
++
++typedef void (*psp_input_hook_fn)(
++    const uint8_t *ks, int ks_len, int alt,
++    const psp_raw_joy_state *joys, int njoys,
++    uint32_t traditional_buttons, uint32_t kbd_buttons,
++    uint32_t *out_buttons, uint8_t *ax, uint8_t *ay, uint32_t *trig, int *moved);
++void psp_window_set_input_hook(psp_input_hook_fn fn);
++
++typedef void (*psp_hotkey_fn)(int sdl_scancode);
++void psp_window_set_hotkey_callback(psp_hotkey_fn fn);
++
+ #endif
 diff --git a/src/hle/audio_hist.c b/src/hle/audio_hist.c
 index 4ec6714..2778672 100644
 --- a/src/hle/audio_hist.c
@@ -601,3 +642,204 @@ index 7be40bd..3050fa3 100644
          out[r] = sum;
      }
      /* vd may be one of the sources, so write only after the whole result is
+diff --git a/src/window.c b/src/window.c
+index eb854c5..e561fd1 100644
+--- a/src/window.c
++++ b/src/window.c
+@@ -506,6 +506,82 @@ static int pad_kind(SDL_GameController *gc) {
+ static atomic_int g_pad_kind;       /* kind of the controller that last pressed something, 0 none */
+ int psp_window_pad_kind(void) { return atomic_load(&g_pad_kind); }
+ 
++static psp_joy_classify_fn g_joy_classify;
++static psp_input_hook_fn   g_input_hook;
++static psp_hotkey_fn       g_hotkey_cb;
++
++void psp_window_set_joy_classifier(psp_joy_classify_fn fn) { g_joy_classify = fn; }
++void psp_window_set_input_hook(psp_input_hook_fn fn) { g_input_hook = fn; }
++void psp_window_set_hotkey_callback(psp_hotkey_fn fn) { g_hotkey_cb = fn; }
++
++static void open_joy_device(int which, SDL_GameController *gcs[MAX_PADS], SDL_Joystick *raw_joys[PSP_MAX_RAW_JOYS]) {
++    if (!host_input_enabled()) return;
++    SDL_JoystickID iid = SDL_JoystickGetDeviceInstanceID(which);
++    if (iid >= 0) {
++        for (int i = 0; i < MAX_PADS; i++)
++            if (gcs[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gcs[i])) == iid) return;
++        for (int i = 0; i < PSP_MAX_RAW_JOYS; i++)
++            if (raw_joys[i] && SDL_JoystickInstanceID(raw_joys[i]) == iid) return;
++    }
++    const int is_gc = SDL_IsGameController(which) ? 1 : 0;
++    if (g_joy_classify) {
++        SDL_Joystick *j = SDL_JoystickOpen(which);
++        if (j) {
++            const char *nm = SDL_JoystickName(j);
++            const Uint16 vid = SDL_JoystickGetVendor(j), pid = SDL_JoystickGetProduct(j);
++            const int nbtn = SDL_JoystickNumButtons(j);
++            if (g_joy_classify(nm ? nm : "", vid, pid, is_gc, nbtn)) {
++                for (int i = 0; i < PSP_MAX_RAW_JOYS; i++) {
++                    if (!raw_joys[i]) {
++                        raw_joys[i] = j;
++                        psp_log("pad: opened raw HID '%s' vid=%04x pid=%04x btns=%d axes=%d hats=%d (is_gc=%d)\n",
++                                nm ? nm : "?", vid, pid, nbtn, SDL_JoystickNumAxes(j), SDL_JoystickNumHats(j), is_gc);
++                        return;
++                    }
++                }
++                SDL_JoystickClose(j);
++                return;
++            }
++            SDL_JoystickClose(j);
++        }
++    }
++    if (!is_gc) return;
++    for (int i = 0; i < MAX_PADS; i++) {
++        if (!gcs[i]) {
++            gcs[i] = SDL_GameControllerOpen(which);
++            if (gcs[i]) {
++                psp_log("pad: opened traditional '%s' type=%d vid=%04x pid=%04x kind=%d\n",
++                        SDL_GameControllerName(gcs[i]), (int)SDL_GameControllerGetType(gcs[i]),
++                        SDL_GameControllerGetVendor(gcs[i]), SDL_GameControllerGetProduct(gcs[i]),
++                        pad_kind(gcs[i]));
++            }
++            break;
++        }
++    }
++}
++
++static void snapshot_raw_joy(SDL_Joystick *j, psp_raw_joy_state *st) {
++    memset(st, 0, sizeof *st);
++    st->instance_id = (int32_t)SDL_JoystickInstanceID(j);
++    st->vid = SDL_JoystickGetVendor(j);
++    st->pid = SDL_JoystickGetProduct(j);
++    const char *nm = SDL_JoystickName(j);
++    snprintf(st->name, sizeof st->name, "%s", nm ? nm : "");
++    st->num_buttons = SDL_JoystickNumButtons(j);
++    st->num_axes = SDL_JoystickNumAxes(j);
++    st->num_hats = SDL_JoystickNumHats(j);
++    int nb = st->num_buttons < 64 ? st->num_buttons : 64;
++    for (int b = 0; b < nb; b++) {
++        if (SDL_JoystickGetButton(j, b)) {
++            if (b < 32) st->buttons_lo |= (1u << b);
++            else st->buttons_hi |= (1u << (b - 32));
++        }
++    }
++    if (st->num_hats > 0) st->hat0 = SDL_JoystickGetHat(j, 0);
++    int na = st->num_axes < 8 ? st->num_axes : 8;
++    for (int a = 0; a < na; a++) st->axes[a] = SDL_JoystickGetAxis(j, a);
++}
++
+ static uint32_t pad(SDL_GameController *gc, uint8_t *ax, uint8_t *ay, uint32_t *trig, int *moved) {
+     static const struct { SDL_GameControllerButton btn; uint32_t bit; } P[] = {
+         { SDL_CONTROLLER_BUTTON_DPAD_UP, B_UP }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, B_RIGHT },
+@@ -1366,6 +1442,8 @@ static int window_main(void *arg) {
+     atomic_store(&g_ready, 1);
+ 
+     SDL_GameController *gcs[MAX_PADS] = { NULL };
++    SDL_Joystick *raw_joys[PSP_MAX_RAW_JOYS] = { NULL };
++    for (int i = 0; i < SDL_NumJoysticks(); i++) open_joy_device(i, gcs, raw_joys);
+     uint64_t last_poll_us = 0;
+     while (!atomic_load(&g_closed)) {
+         if (g_trace) {
+@@ -1438,18 +1516,18 @@ static int window_main(void *arg) {
+                     psp_display_wake();
+                 }
+                 break;
++            case SDL_JOYDEVICEADDED:
++                open_joy_device(ev.jdevice.which, gcs, raw_joys);
++                break;
++            case SDL_JOYDEVICEREMOVED:
++                for (int i = 0; i < PSP_MAX_RAW_JOYS; i++)
++                    if (raw_joys[i] && SDL_JoystickInstanceID(raw_joys[i]) == ev.jdevice.which) {
++                        psp_log("pad: closed raw HID '%s'\n", SDL_JoystickName(raw_joys[i]) ? SDL_JoystickName(raw_joys[i]) : "?");
++                        SDL_JoystickClose(raw_joys[i]); raw_joys[i] = NULL;
++                    }
++                break;
+             case SDL_CONTROLLERDEVICEADDED:
+-                if (host_input_enabled())
+-                    for (int i = 0; i < MAX_PADS; i++)
+-                        if (!gcs[i]) {
+-                            gcs[i] = SDL_GameControllerOpen(ev.cdevice.which);
+-                            if (gcs[i] && getenv("EMOTIONALSENSE_TRACE_PAD"))
+-                                psp_log("pad: opened '%s' type=%d vid=%04x pid=%04x kind=%d\n",
+-                                        SDL_GameControllerName(gcs[i]), (int)SDL_GameControllerGetType(gcs[i]),
+-                                        SDL_GameControllerGetVendor(gcs[i]), SDL_GameControllerGetProduct(gcs[i]),
+-                                        pad_kind(gcs[i]));
+-                            break;
+-                        }
++                open_joy_device(ev.cdevice.which, gcs, raw_joys);
+                 break;
+             case SDL_CONTROLLERDEVICEREMOVED:
+                 for (int i = 0; i < MAX_PADS; i++)
+@@ -1478,6 +1556,8 @@ static int window_main(void *arg) {
+                              (unsigned long long)psp_display_vblanks());
+                     psp_display_capture(path);
+                     psp_log("window: captured %s\n", path);
++                } else if (!ev.key.repeat && g_hotkey_cb) {
++                    g_hotkey_cb((int)ev.key.keysym.scancode);
+                 }
+                 break;
+             }
+@@ -1485,6 +1565,11 @@ static int window_main(void *arg) {
+         uint8_t ax = 128, ay = 128;
+         uint32_t bp = 0, bk = 0, trig = 0;
+         int moved = 0;
++        const Uint8 *ks_live = NULL;
++        int ks_len = 0;
++        int alt_held = 0;
++        psp_raw_joy_state rstates[PSP_MAX_RAW_JOYS];
++        int nrjoys = 0;
+         if (host_input_enabled()) {
+             for (int i = 0; i < MAX_PADS; i++) {
+                 if (!gcs[i]) continue;
+@@ -1493,10 +1578,18 @@ static int window_main(void *arg) {
+                 bp |= b; trig |= t;
+                 if (b || t) atomic_store(&g_pad_kind, pad_kind(gcs[i]));   /* the last one to press */
+             }
++            for (int i = 0; i < PSP_MAX_RAW_JOYS; i++) {
++                if (!raw_joys[i]) continue;
++                snapshot_raw_joy(raw_joys[i], &rstates[nrjoys++]);
++            }
+             if (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) {
+                 int sd = 0;
+                 bk = keyboard(&sd, &trig);
+                 if (!moved && sd) ax = sd > 0 ? 255 : 0;
++                if (!atomic_load(&g_capture)) {
++                    ks_live = SDL_GetKeyboardState(&ks_len);
++                    alt_held = (SDL_GetModState() & KMOD_ALT) != 0;
++                }
+             }
+         }
+         uint32_t tb = atomic_load_explicit(&g_touch_buttons, memory_order_relaxed);
+@@ -1505,15 +1598,21 @@ static int window_main(void *arg) {
+         uint8_t tly = (uint8_t)atomic_load_explicit(&g_touch_ly, memory_order_relaxed);
+         if (tlx != 128) { ax = tlx; moved = 1; }
+         if (tly != 128) { ay = tly; moved = 1; }
+-        psp_ctrl_set_ex(bp | bk | tb, ax, ay, trig | tt, moved);
++        uint32_t final_b = bp | bk | tb;
++        uint32_t final_trig = trig | tt;
++        if (g_input_hook) {
++            g_input_hook(ks_live, ks_len, alt_held, rstates, nrjoys, bp | tb, bk,
++                         &final_b, &ax, &ay, &final_trig, &moved);
++        }
++        psp_ctrl_set_ex(final_b, ax, ay, final_trig, moved);
+         static int in_trace = -1;
+         if (in_trace < 0) in_trace = getenv("EMOTIONALSENSE_TRACE_INPUT") != NULL;
+         if (in_trace) {
+             static uint32_t l_b; static uint8_t l_ax = 128, l_ay = 128;
+-            if ((bp | bk) != l_b || ax != l_ax || ay != l_ay) {
+-                psp_log("input[%llu]: pad=%04X kbd=%04X ax=%u ay=%u\n",
+-                        (unsigned long long)psp_display_vblanks(), bp, bk, ax, ay);
+-                l_b = bp | bk; l_ax = ax; l_ay = ay;
++            if (final_b != l_b || ax != l_ax || ay != l_ay) {
++                psp_log("input[%llu]: final=%04X pad=%04X kbd=%04X raw=%d ax=%u ay=%u\n",
++                        (unsigned long long)psp_display_vblanks(), final_b, bp, bk, nrjoys, ax, ay);
++                l_b = final_b; l_ax = ax; l_ay = ay;
+             }
+         }
+         SDL_Delay(1);
+@@ -1522,6 +1621,7 @@ static int window_main(void *arg) {
+     psp_display_wake();
+     SDL_WaitThread(pt, NULL);
+     for (int i = 0; i < MAX_PADS; i++) if (gcs[i]) SDL_GameControllerClose(gcs[i]);
++    for (int i = 0; i < PSP_MAX_RAW_JOYS; i++) if (raw_joys[i]) SDL_JoystickClose(raw_joys[i]);
+     SDL_DestroyWindow(win);
+     return 0;
+ }

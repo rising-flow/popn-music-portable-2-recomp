@@ -14,6 +14,7 @@ add_executable(popn2-game
     host.c
     hle_popn2.c
     at3_dec.c
+    popn_input.c
     ${gen_srcs}
 )
 
@@ -49,5 +50,8 @@ add_custom_command(TARGET popn2-game POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/keymap.txt"
         "$<TARGET_FILE_DIR:popn2-game>/keymap.txt"
-    COMMENT "Staging portable runtime DLLs and keymap.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/controls.cfg"
+        "$<TARGET_FILE_DIR:popn2-game>/controls.cfg"
+    COMMENT "Staging portable runtime DLLs, keymap.txt and controls.cfg"
 )

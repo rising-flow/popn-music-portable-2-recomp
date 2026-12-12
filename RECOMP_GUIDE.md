@@ -469,7 +469,33 @@ Arquivo analisado: `isos/Pop'n Music Portable 2 (Japan).iso` (`1,541,537,792` by
 ### Bug #4 — Tecla `Esc` não encerra o jogo — **RESOLVIDO (2026-12-11)**
 - **Sintoma reportado:** Pressionar `Esc` não fechava a janela do jogo.
 - **Causa raiz confirmada ([refs/psprecomp/src/window.c](file:///c:/Rising%20Flow/Jogos/Pop'n%20Music%20Recomp/refs/psprecomp/src/window.c#L1463-L1464)):** no `psprecomp`, `SDLK_ESCAPE` incrementa `g_esc` (lido via `psp_window_take_escape()`), e o `game/host.c` ainda não consumia esse contador.
-- **Correção aplicada em [game/host.c](file:///c:/Rising%20Flow/Jogos/Pop'n%20Music%20Recomp/game/host.c#L326-L331):** o loop principal agora verifica `psp_window_take_escape() > 0`, chama `psp_window_request_close()` e encerra de forma limpa, mantendo `window.c` pronto para o futuro Menu Overlay In-Game. Confirmado pelo usuário no teste prático.
+- **Correção aplicada em [game/host.c](file:///c:/Rising%20Flow/Jogos/Pop'n%20Music%20Recomp/game/host.c):** o loop principal agora verifica `psp_window_take_escape() > 0`, chama `psp_window_request_close()` e encerra de forma limpa, mantendo `window.c` pronto para o futuro Menu Overlay In-Game. Confirmado pelo usuário no teste prático.
+
+### Feature — Controle Duplo: Joystick Tradicional + Modo Arcade (Teclado `CFVGBHNJM` + HID) — **IMPLEMENTADO (2026-12-12, aguardando teste do usuário)**
+- **Checkpoint anterior preservado:** commit `08949d8`, tag git `mvp-windows-v1`.
+- **Arquivos:**
+  - [game/popn_input.c](file:///c:/Rising%20Flow/Jogos/Pop'n%20Music%20Recomp/game/popn_input.c) / [popn_input.h](file:///c:/Rising%20Flow/Jogos/Pop'n%20Music%20Recomp/game/popn_input.h) — camada unificada (config, detecção de cena, tradução, anti-ghosting, testes).
+  - [controls.cfg](file:///c:/Rising%20Flow/Jogos/Pop'n%20Music%20Recomp/controls.cfg) — configuração editável (copiado para `build/game/` no build).
+  - `refs/psprecomp/src/window.c` + `include/psprecomp/window.h` — extensões genéricas: abre `SDL_Joystick` HID bruto (hot-plug), classificador de dispositivo, hook de input pós-amostragem, callback de hotkey (F6). Incluído em `scripts/patches/psprecomp-popn2.patch`.
+- **Comportamento:**
+  - Joystick tradicional (`SDL_GameController`) = sempre 1:1 PSP (menus e gameplay).
+  - Teclado `CFVGBHNJM` + controle arcade HID = mesma camada de 9 botões:
+    - **Gameplay ativo:** 9 lanes (`LEFT, L, DOWN, UP, SQUARE, TRI, CROSS, R, CIRCLE`) — serve 9B/7B/5B ao mesmo tempo; lê a tabela viva de Key Config em `0x000F40E8`. Z/X/A/S/Q/W são silenciados no gameplay (anti fat-finger), START/SELECT seguem ativos.
+    - **Menus/Pausa:** Vermelho=○, Azuis=Cima/Baixo, Verdes=L/R (pastas), Amarelos=Esq/Dir, Branco E=×, Branco D=△. Setas/Enter continuam funcionando em paralelo.
+    - Anti-ghosting: botão segurado durante a troca Menu↔Gameplay é ignorado até ser solto.
+  - `F6` alterna override: AUTO → FORCAR GAMEPLAY → FORCAR MENU.
+- **Endereços de RAM verificados (ULJM05959):**
+  - `0x001328B0` = ponteiro da cena ativa; `*(cena+40)` = vtable; `0x000F6F18` = vtable da cena de Ritmo (gameplay).
+  - `*(cena+0)` = estado da cena (0..3 carregando, **4 = tocando**, 5/6 = saída/pausa→resultado).
+  - `*(cena+260)` (= `*(0x00199230)+736`) = bloco de status do ritmo: `+0` quit, `+4` pausa (3 = pausado), `+12` fase (1..3 durante a música).
+  - Gameplay ativo = vtable de Ritmo **e** estado 4 **e** pausa 0 **e** fase ≠ 0.
+  - Tabelas de lanes em `eboot.elf`: 9B `0xEC3C4`, 7B `0xEC3E8`, 5B `0xEC40C`; leitura via `psp_func_000750F4`.
+  - Music Select (`popn2_funcs_044.c`): UP/DOWN = música, LEFT/RIGHT = dificuldade, L/R = pasta, ○ = confirmar, △ = alternar, □ = opção.
+- **Testes:**
+  - `popn2-game.exe --test-controls` → **34/34 OK** (lanes individuais, acorde de 9 teclas, navegação arcade, HID em menus/gameplay, mistura simultânea de dispositivos, anti-ghosting, classificador Xbox/PS5/HID/ASC nomeado, Key Config customizada, Alt+Enter).
+  - Trace ao vivo (`POPN2_TRACE_SCENE=1`): Title/Menus=MENU → Ritmo estado 4 fase 1..3 = GAMEPLAY → START no meio da música = MENU → retorno ao Music Select = MENU. `bad_mem=0`, `unimpl_hle=0`.
+  - Diagnóstico: `--list-controllers`, `--monitor-hid <seg>` (mostra `b0`, `b1`... ao apertar no controle arcade).
+- **Pendente:** teste prático do usuário com teclado/controle; confirmar índices `bN` de um controle arcade real via `--monitor-hid`.
 
 ---
 
@@ -479,7 +505,7 @@ Arquivo analisado: `isos/Pop'n Music Portable 2 (Japan).iso` (`1,541,537,792` by
 
 ### 10.1 Requisitos Definidos pelo Usuário
 
-1. **Modo de Controle Arcade (Navegação estilo Pop'n Music Arcade para controle dedicado):**
+1. **Modo de Controle Arcade (Navegação estilo Pop'n Music Arcade para controle dedicado):** — **IMPLEMENTADO em 2026-12-12 (ver Seção 9, "Feature — Controle Duplo")**
    - **Objetivo:** permitir alternar entre a navegação padrão de PSP (`D-Pad` + `○`/`×`) e uma navegação no estilo dos gabinetes/controles dedicados de **Pop'n Music Arcade** (ASC de 9 botões coloridos), sem precisar largar o controle arcade nos menus.
    - **Direção técnica:**
      - Chave alternável entre **Modo PSP** e **Modo Arcade** (manual no menu/atalho ou automática ao detectar o perfil do controle dedicado).
