@@ -437,5 +437,26 @@ int main(int argc, char **argv) {
     psp_ge_dump_stats(stdout);
     psp_hle_dump_counts(stdout, 30);
     fflush(stdout);
+
+    if (popn_overlay_restart_requested()) {
+#ifdef _WIN32
+        char exe_path[1024] = "";
+        if (GetModuleFileNameA(NULL, exe_path, (DWORD)sizeof exe_path) > 0) {
+            STARTUPINFOA si;
+            PROCESS_INFORMATION pi;
+            memset(&si, 0, sizeof si);
+            memset(&pi, 0, sizeof pi);
+            si.cb = sizeof si;
+            char cmdline[2048];
+            snprintf(cmdline, sizeof cmdline, "%s", GetCommandLineA());
+            if (CreateProcessA(exe_path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+#else
+        execv(argv[0], argv);
+#endif
+    }
     _exit(0);
 }

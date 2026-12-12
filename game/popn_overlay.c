@@ -240,6 +240,7 @@ typedef enum {
     ACT_GOTO_VIDEO,
     ACT_GOTO_SAVES,
     ACT_GOTO_EXTRAS,
+    ACT_RESTART,
     ACT_QUIT,
     /* Controls */
     ACT_GOTO_KEY_KBD,
@@ -292,6 +293,7 @@ static const ov_item k_page_main[] = {
     { "Video",                  ACT_GOTO_VIDEO,    0, "Altera modo de tela (Janela/Sem Borda/Tela Cheia) e VSync. Exemplo: desligue VSync para cortar 1-2 frames de atraso visual." },
     { "Gerenciar Saves (5)",    ACT_GOTO_SAVES,    0, "Gerencia 5 slots de perfis de save: criar, trocar, deletar ou ativar Full Unlock (100%). Exemplo: crie um perfil 100% no Slot 2 sem perder o Slot 1." },
     { "Extras (Em Breve)",      ACT_GOTO_EXTRAS,   0, "Espaco reservado para Traducao PT-BR/EN e Pack Pop'n Portable 1 (BYOD). Exemplo: ative ou desative expansoes sem alterar a ISO." },
+    { "Reiniciar Jogo (Reset)", ACT_RESTART,       0, "Reinicia o jogo de forma limpa para a tela inicial, recarregando o save ativo. Exemplo: use para voltar ao titulo ou aplicar mudancas de buffer/VSync." },
     { "Sair do Jogo",           ACT_QUIT,          0, "Encerra Pop'n Music Portable 2 de forma limpa e salva as configuracoes. Exemplo: use esta opcao para fechar sem perder ajustes." },
 };
 
@@ -352,6 +354,7 @@ static const uint32_t k_popn_colors[9] = {
 
 /* ---- State ----------------------------------------------------------------- */
 static atomic_int      g_open = 0;
+static atomic_int      g_restart_req = 0;
 static atomic_uint_fast64_t g_gen = 2; /* 1 is reserved for closed state so Vulkan caches it */
 static atomic_int      g_visual_offset_ms = 0;
 static atomic_int      g_cfg_dirty = 0;
@@ -683,15 +686,17 @@ static void activate_item(const ov_item *it, int dir, int fast) {
     case ACT_GOTO_VIDEO:    goto_page(PAGE_VIDEO); break;
     case ACT_GOTO_SAVES:    goto_page(PAGE_SAVES); break;
     case ACT_GOTO_EXTRAS:   goto_page(PAGE_EXTRAS); break;
+    case ACT_RESTART:
+        if (dir == 0) {
+            popn_overlay_request_restart();
+        }
+        break;
     case ACT_SAVE_SELECT:
         if (dir == 0) {
             if (popn_save_select_slot(g_save_sel_slot) == 0) {
                 g_ov_cfg.active_save_slot = g_save_sel_slot;
                 apply_cfg_live();
-                refresh_save_slots();
-                char msg[96];
-                snprintf(msg, sizeof msg, "Slot %d carregado! Volte ao menu para atualizar.", g_save_sel_slot);
-                set_status(msg);
+                popn_overlay_request_restart();
             } else {
                 set_status("Erro ao carregar este slot.");
             }
@@ -704,12 +709,7 @@ static void activate_item(const ov_item *it, int dir, int fast) {
             if (popn_save_create_slot(g_save_sel_slot, full) == 0) {
                 g_ov_cfg.active_save_slot = g_save_sel_slot;
                 apply_cfg_live();
-                refresh_save_slots();
-                g_sel = 0;
-                char msg[96];
-                snprintf(msg, sizeof msg, "Slot %d criado (%s) e ativado!",
-                         g_save_sel_slot, full ? "Full Unlock 100%" : "Normal");
-                set_status(msg);
+                popn_overlay_request_restart();
             } else {
                 set_status("Erro ao criar save neste slot.");
             }
@@ -718,10 +718,14 @@ static void activate_item(const ov_item *it, int dir, int fast) {
     case ACT_SAVE_APPLY_FULL:
         if (dir == 0) {
             if (popn_save_apply_full_unlock(g_save_sel_slot) == 0) {
-                refresh_save_slots();
-                char msg[96];
-                snprintf(msg, sizeof msg, "Full Unlock (100%%) aplicado no Slot %d!", g_save_sel_slot);
-                set_status(msg);
+                if (g_save_sel_slot == popn_save_get_active_slot()) {
+                    popn_overlay_request_restart();
+                } else {
+                    refresh_save_slots();
+                    char msg[96];
+                    snprintf(msg, sizeof msg, "Full Unlock (100%%) aplicado no Slot %d!", g_save_sel_slot);
+                    set_status(msg);
+                }
             } else {
                 set_status("Erro ao aplicar Full Unlock.");
             }
@@ -857,8 +861,8 @@ static void activate_item(const ov_item *it, int dir, int fast) {
 #define HELP_H       58
 
 static int max_visible_rows(void) {
-    /* On Key Config pages we show the live 9-button bar at y=174..192, so 7 rows fit cleanly */
-    return (g_page == PAGE_KEY_KBD || g_page == PAGE_KEY_HID) ? 7 : MAX_VIS_ROWS;
+    /* Main menu has the anti-scam banner at y=156; Key Config pages have the 9B bar at y=174..192 */
+    return (g_page == PAGE_MAIN || g_page == PAGE_KEY_KBD || g_page == PAGE_KEY_HID) ? 7 : MAX_VIS_ROWS;
 }
 
 static void ensure_sel_visible(void) {
@@ -1179,6 +1183,19 @@ int popn_overlay_is_open(void) {
 
 int popn_overlay_get_visual_offset_ms(void) {
     return atomic_load(&g_visual_offset_ms);
+}
+
+int popn_overlay_restart_requested(void) {
+    return atomic_load(&g_restart_req);
+}
+
+void popn_overlay_request_restart(void) {
+    apply_cfg_live();
+    flush_cfg_to_disk();
+    atomic_store(&g_restart_req, 1);
+    atomic_store(&g_open, 0);
+    bump_gen();
+    psp_window_request_close();
 }
 
 #define POPN_VISUAL_BASE_OFFSET_MS (-9)

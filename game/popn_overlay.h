@@ -24,6 +24,10 @@ void popn_overlay_on_escape(void);
 /* Returns 1 while the overlay is visible. */
 int  popn_overlay_is_open(void);
 
+/* Returns 1 if the user requested a clean game reset (e.g. Reset option or Save Slot switch). */
+int  popn_overlay_restart_requested(void);
+void popn_overlay_request_restart(void);
+
 /* Live Visual Offset in milliseconds (-150..+150) for the rhythm chart renderer. */
 int      popn_overlay_get_visual_offset_ms(void);
 uint32_t popn_overlay_apply_visual_offset(uint32_t song_ms);
