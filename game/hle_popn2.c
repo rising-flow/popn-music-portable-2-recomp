@@ -505,7 +505,13 @@ static void hle_SavedataGetStatus(void) {
 
 static void hle_MsgDialogInitStart(void) {
     uint32_t params = psp_arg(0);
-    if (params) psp_write32(params + 44, 0);
+    if (params) {
+        psp_write32(params + 44, 0);
+        /* SceUtilityMsgDialogParams.buttonPressed (+0x240):
+         * 1 = PSP_UTILITY_MSGDIALOG_RESULT_YES1 (so "Create new savedata?" answers YES
+         * and runs MSICON/MapInit.arc to initialize all 6 Party Mode maps!). */
+        psp_write32(params + 0x240, 1);
+    }
     g_msgdialog_status = 2;
     psp_ret(SCE_KERNEL_ERROR_OK);
 }

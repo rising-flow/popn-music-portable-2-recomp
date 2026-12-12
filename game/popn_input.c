@@ -703,7 +703,67 @@ static void cb_input_hook(
         is_gameplay, lanes, &g_prev_gameplay, &g_masked_slots);
 }
 
+extern void psp_ge_trace_next_frame(const char *path);
+
 static void cb_hotkey(int sdl_scancode) {
+    if (sdl_scancode == SDL_SCANCODE_F9) {
+        psp_ge_trace_next_frame("f9_ge_frame.txt");
+        FILE *f = fopen("f9_scene.txt", "w");
+        if (f) {
+            uint32_t sc = psp_read32(POPN2_SCENE_PTR_ADDR);
+            uint32_t vt = (sc >= 0x08000000u && sc < 0x0C000000u) ? psp_read32(sc + 40) : 0;
+            uint32_t st = (sc >= 0x08000000u && sc < 0x0C000000u) ? psp_read32(sc + 0) : 0;
+            fprintf(f, "scene=0x%08X vtable=0x%08X state=%u bad_mem=%llu\n",
+                    sc, vt, st, (unsigned long long)psp_mem_bad_access);
+            uint32_t g13 = 0x00132888u;
+            uint32_t idx = psp_read32(g13 + 44);
+            fprintf(f, "g13=0x%08X idx=%u a=%u b=%u\n", g13, idx,
+                    idx < 4 ? psp_read32(g13 + 8 + idx * 4) : 0,
+                    idx < 4 ? psp_read32(g13 + 24 + idx * 4) : 0);
+            if (vt == 0x000F6D88u && sc >= 0x08000000u && sc < 0x0C000000u) {
+                uint32_t mgr = psp_read32(sc + 44);
+                uint32_t pc  = (mgr >= 0x08000000u && mgr < 0x0C000000u) ? psp_read32(mgr + 24) : 0;
+                fprintf(f, "mgr=0x%08X party_ctrl=0x%08X\n", mgr, pc);
+                if (pc >= 0x08000000u && pc < 0x0C000000u) {
+                    union { uint32_t u; float f; } px, py, mw, mh, cx, cy, ox, oy, bx, by;
+                    px.u = psp_read32(pc + 4); py.u = psp_read32(pc + 8);
+                    mw.u = psp_read32(pc + 20); mh.u = psp_read32(pc + 24);
+                    uint32_t pflags = psp_read32(pc + 32);
+                    uint32_t bg = psp_read32(pc + 84);
+                    uint32_t mo = psp_read32(pc + 88);
+                    uint32_t p2 = psp_read32(pc + 92);
+                    fprintf(f, "pc: flags=0x%08X pos=(%.2f,%.2f) map_wh=(%.2f,%.2f) bg=0x%08X map_obj=0x%08X p2=0x%08X\n",
+                            pflags, px.f, py.f, mw.f, mh.f, bg, mo, p2);
+                    if (bg >= 0x08000000u && bg < 0x0C000000u) {
+                        bx.u = psp_read32(bg + 0); by.u = psp_read32(bg + 4);
+                        fprintf(f, "bg: xy=(%.2f,%.2f) spr=0x%08X\n", bx.f, by.f, psp_read32(bg + 40));
+                    }
+                    if (mo >= 0x08000000u && mo < 0x0C000000u) {
+                        uint32_t grid = psp_read32(mo + 0);
+                        uint32_t mflags = psp_read32(mo + 10184);
+                        uint32_t marc = psp_read32(mo + 10188);
+                        cx.u = psp_read32(mo + 10216); cy.u = psp_read32(mo + 10220);
+                        ox.u = psp_read32(mo + 10240); oy.u = psp_read32(mo + 10244);
+                        fprintf(f, "mo: grid=0x%08X flags=0x%08X map_arc=0x%08X cam=(%.2f,%.2f) org=(%.2f,%.2f)\n",
+                                grid, mflags, marc, cx.f, cy.f, ox.f, oy.f);
+                        if (grid >= 0x08000000u && grid < 0x0C000000u) {
+                            fprintf(f, "grid hdr: 0x%08X w=%u h=%u\n",
+                                    psp_read32(grid + 0), psp_read16(grid + 4), psp_read16(grid + 6));
+                        }
+                        int nonz = 0;
+                        for (int ty = 0; ty < 12; ty++) {
+                            for (int tx = 0; tx < 13; tx++) {
+                                uint32_t cell = mo + (uint32_t)(ty * 208 + tx * 16);
+                                if (psp_read32(cell + 8) || psp_read32(cell + 12)) nonz++;
+                            }
+                        }
+                        fprintf(f, "mo: active_tile_sprites=%d\n", nonz);
+                    }
+                }
+            }
+            fclose(f);
+        }
+    }
     if (sdl_scancode == SDL_SCANCODE_F6) {
         popn_arcade_mode cur = (popn_arcade_mode)atomic_load(&g_mode);
         popn_arcade_mode nxt = (popn_arcade_mode)((cur + 1) % 3);
