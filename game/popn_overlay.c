@@ -359,7 +359,6 @@ static uint32_t        g_status_ticks = 0;
 /* Input edge-detection state inside overlay */
 static uint32_t        g_prev_nav_bits = 0;
 static uint32_t        g_repeat_ticks = 0;
-static int             g_prev_mx = -1, g_prev_my = -1;
 static uint8_t         g_prev_ks[512];
 static uint64_t        g_prev_hid_btns = 0;
 static uint8_t         g_prev_hid_hat = 0;
@@ -798,62 +797,11 @@ static int overlay_input_cb(
     int fine = (ks && ((SDL_SCANCODE_LSHIFT < ks_len && ks[SDL_SCANCODE_LSHIFT]) ||
                        (SDL_SCANCODE_RSHIFT < ks_len && ks[SDL_SCANCODE_RSHIFT])));
 
-    /* 3. Mouse hover + click + wheel */
-    psp_mouse_state ms;
-    psp_window_get_mouse(&ms);
-    int cnt = page_item_count(g_page);
-    int vis = max_visible_rows();
-
-    if (ms.inside) {
-        int moved = (ms.x != g_prev_mx || ms.y != g_prev_my);
-        g_prev_mx = ms.x;
-        g_prev_my = ms.y;
-        if (moved && ms.x >= PANEL_X + 8 && ms.x < PANEL_X + PANEL_W - 8 &&
-            ms.y >= LIST_Y && ms.y < LIST_Y + vis * ROW_H) {
-            int row = (ms.y - LIST_Y) / ROW_H;
-            int idx = g_scroll + row;
-            if (idx >= 0 && idx < cnt && idx != g_sel) {
-                g_sel = idx;
-                bump_gen();
-            }
-        }
-        if (ms.wheel_y != 0) {
-            ov_item cur = get_page_item(g_page, g_sel);
-            if (cur.adjustable) {
-                activate_item(&cur, ms.wheel_y > 0 ? 1 : -1, fine);
-            } else {
-                g_sel += (ms.wheel_y > 0 ? -1 : 1);
-                ensure_sel_visible();
-                bump_gen();
-            }
-        }
-        if (ms.click_left) {
-            if (ms.x >= PANEL_X + 8 && ms.x < PANEL_X + PANEL_W - 8 &&
-                ms.y >= LIST_Y && ms.y < LIST_Y + vis * ROW_H) {
-                int row = (ms.y - LIST_Y) / ROW_H;
-                int idx = g_scroll + row;
-                if (idx >= 0 && idx < cnt) {
-                    g_sel = idx;
-                    ov_item it = get_page_item(g_page, idx);
-                    if (it.adjustable) {
-                        /* Click on left half of value area -> -1, right half -> +1 */
-                        int val_mid = PANEL_X + PANEL_W - 64;
-                        int dir = (ms.x < val_mid) ? -1 : 1;
-                        activate_item(&it, dir, fine);
-                    } else {
-                        activate_item(&it, 0, fine);
-                    }
-                    bump_gen();
-                }
-            }
-        }
-        if (ms.click_right) {
-            go_back();
-        }
-    }
-
-    /* 4. Keyboard / Traditional Pad / Arcade navigation */
+    /* 3. Keyboard / Traditional Pad / Arcade navigation (100% mouse-free) */
     uint32_t nav = traditional_buttons | kbd_buttons;
+    for (int i = 0; i < 9; i++) {
+        if (live9 & (1u << i)) nav |= g_ov_cfg.menu_map[i];
+    }
     if (ks) {
         if (SDL_SCANCODE_UP < ks_len && ks[SDL_SCANCODE_UP])         nav |= POPN_BTN_UP;
         if (SDL_SCANCODE_DOWN < ks_len && ks[SDL_SCANCODE_DOWN])     nav |= POPN_BTN_DOWN;
