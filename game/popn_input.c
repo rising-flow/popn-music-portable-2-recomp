@@ -224,13 +224,13 @@ void popn_input_default_config(popn_input_config *cfg) {
 
     /* Pop'n Arcade cabinet menu navigation (verified against ULJM05959 Music Select) */
     cfg->menu_map[POPN_SLOT_BTN1]   = POPN_BTN_CROSS;    /* White L:  Cancel / Back */
-    cfg->menu_map[POPN_SLOT_BTN2]   = POPN_BTN_LEFT;     /* Yellow L: Difficulty / Left */
-    cfg->menu_map[POPN_SLOT_BTN3]   = POPN_BTN_L;        /* Green L:  Previous Folder / Tab */
-    cfg->menu_map[POPN_SLOT_BTN4]   = POPN_BTN_UP;       /* Blue L:   Previous Song / Item */
+    cfg->menu_map[POPN_SLOT_BTN2]   = POPN_BTN_L;        /* Yellow L: Folder / L */
+    cfg->menu_map[POPN_SLOT_BTN3]   = POPN_BTN_LEFT;     /* Green L:  Horizontal Left */
+    cfg->menu_map[POPN_SLOT_BTN4]   = POPN_BTN_UP;       /* Blue L:   Vertical Up */
     cfg->menu_map[POPN_SLOT_BTN5]   = POPN_BTN_CIRCLE;   /* Red:      Confirm / Play */
-    cfg->menu_map[POPN_SLOT_BTN6]   = POPN_BTN_DOWN;     /* Blue R:   Next Song / Item */
-    cfg->menu_map[POPN_SLOT_BTN7]   = POPN_BTN_R;        /* Green R:  Next Folder / Tab */
-    cfg->menu_map[POPN_SLOT_BTN8]   = POPN_BTN_RIGHT;    /* Yellow R: Difficulty / Right */
+    cfg->menu_map[POPN_SLOT_BTN6]   = POPN_BTN_DOWN;     /* Blue R:   Vertical Down */
+    cfg->menu_map[POPN_SLOT_BTN7]   = POPN_BTN_RIGHT;    /* Green R:  Horizontal Right */
+    cfg->menu_map[POPN_SLOT_BTN8]   = POPN_BTN_R;        /* Yellow R: Folder / R */
     cfg->menu_map[POPN_SLOT_BTN9]   = POPN_BTN_TRIANGLE; /* White R:  Info / Sort toggle */
     cfg->menu_map[POPN_SLOT_START]  = POPN_BTN_START;    /* Start:    Hi-Speed / Options */
     cfg->menu_map[POPN_SLOT_SELECT] = POPN_BTN_SELECT;   /* Select:   Select */
@@ -750,10 +750,10 @@ int popn_input_run_self_tests(const char *config_path) {
                                           1, k_default_lanes, &prev_gp, &masked);
     T_CHECK(muted == POPN_BTN_START, "Traditional Z/X muted in gameplay while START stays active");
 
-    /* Test 3: Keyboard Arcade Menu Navigation (Red=Confirm, Blues=Up/Down, Greens=L/R, Yellows=Left/Right, WhiteL=Back, WhiteR=Tri) */
+    /* Test 3: Keyboard Arcade Menu Navigation (Red=Confirm, Blues=Up/Down, Greens=Left/Right, Yellows=L/R, WhiteL=Back, WhiteR=Tri) */
     const uint32_t expect_menu[9] = {
-        POPN_BTN_CROSS, POPN_BTN_LEFT, POPN_BTN_L, POPN_BTN_UP, POPN_BTN_CIRCLE,
-        POPN_BTN_DOWN, POPN_BTN_R, POPN_BTN_RIGHT, POPN_BTN_TRIANGLE
+        POPN_BTN_CROSS, POPN_BTN_L, POPN_BTN_LEFT, POPN_BTN_UP, POPN_BTN_CIRCLE,
+        POPN_BTN_DOWN, POPN_BTN_RIGHT, POPN_BTN_R, POPN_BTN_TRIANGLE
     };
     for (int i = 0; i < 9; i++) {
         memset(ks, 0, sizeof ks);
@@ -788,14 +788,14 @@ int popn_input_run_self_tests(const char *config_path) {
     T_CHECK(hid_gp_red == POPN_BTN_SQUARE, "HID Arcade Red (b4) hits Lane 5 (SQUARE) in Gameplay");
 
     /* Test 6: Simultaneous Traditional Gamepad + HID Arcade + Keyboard */
-    asc.buttons_lo = (1u << 2); /* Green L (b2) -> L in menu, DOWN in gameplay */
+    asc.buttons_lo = (1u << 2); /* Green L (b2) -> LEFT in menu, DOWN in gameplay */
     memset(ks, 0, sizeof ks);
     ks[SDL_SCANCODE_B] = 1;     /* Red on keyboard -> CIRCLE in menu, SQUARE in gameplay */
     prev_gp = 0; masked = 0;
     uint32_t sim_menu = popn_input_eval_pure(&cfg, ks, SDL_NUM_SCANCODES, 0, &asc, 1,
                                              POPN_BTN_TRIANGLE /* trad pad */, 0,
                                              0, k_default_lanes, &prev_gp, &masked);
-    T_CHECK(sim_menu == (POPN_BTN_TRIANGLE | POPN_BTN_L | POPN_BTN_CIRCLE),
+    T_CHECK(sim_menu == (POPN_BTN_TRIANGLE | POPN_BTN_LEFT | POPN_BTN_CIRCLE),
             "Simultaneous Traditional Pad + HID Arcade + Keyboard merge cleanly in Menus");
 
     /* Test 7: Anti-ghosting across Menu -> Gameplay and Gameplay -> Pause transitions */
