@@ -15,6 +15,7 @@
 
 #include "popn_input.h"
 #include "popn_overlay.h"
+#include "popn_save.h"
 
 #include <SDL.h>
 
@@ -373,6 +374,7 @@ int main(int argc, char **argv) {
             _putenv(ctrl_cfg.vsync ? "EMOTIONALSENSE_VSYNC=1" : "EMOTIONALSENSE_VSYNC=0");
         }
         popn_input_install(&ctrl_cfg);
+        popn_save_init(data_dir, ctrl_cfg.active_save_slot);
     }
 
     if (psp_window_start("Pop'n Music Portable 2 (ULJM05959)", scale) != 0) {

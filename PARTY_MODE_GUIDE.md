@@ -36,14 +36,10 @@
 - [x] **Causa raiz confirmada em [game/hle_popn2.c](game/hle_popn2.c):** no primeiro boot (sem `POP2DAT`), o jogo abre `sceUtilityMsgDialog` perguntando *"Criar novo save? (Sim/Não)"* e lê `SceUtilityMsgDialogParams.buttonPressed` em `params + 0x240` (`0x00005C28`). Como `hle_MsgDialogInitStart` deixava `params + 0x240 = 0`, o jogo entendia **"Não"** e pulava `0x0001FD80` (`MSICON.pak` → `0x0001B95C` → `MSICON/MapInit.arc`), deixando todos os 6 mapas do Party Mode (`MyTown`, `NorthEurope`, `SouthLand`, `Japan`, `Space`, `TimeGorge`) zerados (`0×0`) para sempre no `POP2DAT`!
 
 ### Bloco 2 — Correção da Inicialização do Save/Mapas do Party Mode — **CONCLUÍDO**
-- [x] Corrigido `hle_MsgDialogInitStart` em [game/hle_popn2.c](game/hle_popn2.c#L506-L517) para gravar `params + 0x240 = 1` (`PSP_UTILITY_MSGDIALOG_RESULT_YES1`).
-- [x] Backup do `POP2DAT` antigo salvo em `work/POP2DAT.user_bak` e removido o `POP2DAT` corrompido para o jogo gerar um save limpo com todos os 6 mapas populados de `MSICON/MapInit.arc`.
-- [ ] **Aguardando teste prático do usuário** no Party Mode (Mapa da cidade, navegação `VGHN`, entrada em missões e tela `PARTY/ITEM`).
+- [x] Corrigido `hle_MsgDialogInitStart` em [game/hle_popn2.c](game/hle_popn2.c) para respeitar `PSP_UTILITY_MSGDIALOG_OPTION_DEFAULT_NO (0x100)` (`NO=2` para `options=0x111`, `YES=1` para `options=0x11`).
+- [x] Implementado [game/popn_save.c](game/popn_save.c) com extração automática (`inflate` próprio sem dependência externa) dos 6 mapas originais de `MSICON.pak → MapInit.arc` (`MyTown`, `NorthEurope`, `SouthLand`, `Japan`, `Space`, `TimeGorge`), garantindo auto-população em toda leitura e escrita de `POP2DAT` (`0x00748..0x18777`).
+- [x] **Validado na prática pelo usuário:** mapa da cidade carregou alinhado e completo, navegação `VGHN` perfeita, missão jogada sem nenhum erro!
 
-### Bloco 3 — Correção dos Controles no Mapa e Tela Party/Item
-- [ ] Se o mapa exigir **Analógico Esquerdo (`Lx`/`Ly`)** para mover o personagem/cursor: na camada de menu do `popn_input.c` (ou especificamente na cena do mapa), espelhar `V`/`G`/`H`/`N` (e setas) também no eixo analógico `ax`/`ay` (sem afetar o Free Play!).
-- [ ] Verificar e ajustar botões de confirmação/missão/HUD na cena do mapa e na tela `PARTY/ITEM` preservando 100% do comportamento atual do **Free Play** e da **sala inicial**.
-
-### Bloco 4 — Validação Prática & Checkpoint
-- [ ] Testar fluxo completo do Party Mode: Sala inicial → Mapa da cidade → Navegar pelo mapa → Abrir tela Party/Item → Entrar e jogar uma missão → Voltar ao mapa.
-- [ ] Atualizar `scripts/patches/psprecomp-popn2.patch` e commitar no Git.
+### Bloco 3 — Gerenciador de Saves (5 Slots + Full Unlock 100%) — **CONCLUÍDO**
+- [x] Adicionada aba **`Gerenciar Saves (5)`** no Overlay (`Esc`) em [game/popn_overlay.c](game/popn_overlay.c) + [game/popn_save.c](game/popn_save.c) com 5 perfis independentes (`POP2DAT_slot1..5`), criar normal, criar/aplicar **Full Unlock (100%)** (`0x53E04..0x53F2F` = `0xFF`, 2.400 bits de desbloqueio preservando `0x53F30..0x53F37`), carregar/trocar com *hot-reload* em RAM e deletar com confirmação em 2 toques.
+- [x] Testes automatizados: `--test-overlay` **90 passed, 0 failed**; `--test-controls` **34 passed, 0 failed**.

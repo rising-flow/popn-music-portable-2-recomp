@@ -71,3 +71,10 @@
 - [x] **Calibração base incorporada como novo `0 ms / 0 ms`:** `+9 ms` de áudio (`audio_hist.c`) e `-9 ms` de vídeo (`popn_overlay.c`) aplicados como referência padrão interna (ajustes do usuário no Overlay somam a partir daí).
 - [x] Atualizado [scripts/patches/psprecomp-popn2.patch](scripts/patches/psprecomp-popn2.patch).
 - [x] Testes: `--test-overlay` **76 passed, 0 failed**; `--test-controls` **34 passed, 0 failed**.
+
+### Bloco 4 — Gerenciador de Saves (5 Perfis + Full Unlock 100%) — **CONCLUÍDO**
+- [x] Nova aba **`Gerenciar Saves (5)`** no Menu Principal do Overlay (`Esc`), controlada 100% via teclado/joystick/arcade (sem mouse).
+- [x] Módulo [game/popn_save.h](game/popn_save.h) / [game/popn_save.c](game/popn_save.c) com 5 slots independentes (`POP2DAT_slot1..5`, slot ativo salvo em `[save] active_slot` no `controls.cfg`).
+- [x] Ações por slot: **Criar Novo Save (Normal)**, **Criar Save Full Unlock (100%)**, **Usar / Carregar este Slot** (com *hot-reload* em RAM `0x00133C70`), **Aplicar Full Unlock (100%)** em save existente e **Deletar** (confirmação em 2 toques).
+- [x] Auto-população garantida dos 6 mapas do Party Mode (`MSICON.pak → MapInit.arc`) em qualquer save novo, carregado ou salvo pelo jogo.
+- [x] Testes: `--test-overlay` **90 passed, 0 failed**; `--test-controls` **34 passed, 0 failed**.

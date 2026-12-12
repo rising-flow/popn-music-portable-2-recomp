@@ -244,6 +244,7 @@ void popn_input_default_config(popn_input_config *cfg) {
     cfg->audio_buf_ms     = 16;
     cfg->vsync            = 1;
     cfg->display_mode     = 0;
+    cfg->active_save_slot = 1;
 }
 
 int popn_input_load_config(popn_input_config *cfg, const char *path, int verbose) {
@@ -339,6 +340,9 @@ int popn_input_load_config(popn_input_config *cfg, const char *path, int verbose
         } else if (eq_ci(section, "video")) {
             if (eq_ci(k, "vsync"))                 cfg->vsync = parse_bool(v, &ok);
             else if (eq_ci(k, "display_mode"))     { int x = atoi(v); cfg->display_mode = x < 0 ? 0 : x > 2 ? 2 : x; }
+            else ok = 0;
+        } else if (eq_ci(section, "save")) {
+            if (eq_ci(k, "active_slot"))           { int x = atoi(v); cfg->active_save_slot = x < 1 ? 1 : x > 5 ? 5 : x; }
             else ok = 0;
         } else {
             ok = 0;
@@ -671,6 +675,9 @@ int popn_input_save_config(const popn_input_config *cfg, const char *path) {
     fprintf(f, "\n[video]\n");
     fprintf(f, "vsync = %d\n", cfg->vsync);
     fprintf(f, "display_mode = %d\n", cfg->display_mode);
+
+    fprintf(f, "\n[save]\n");
+    fprintf(f, "active_slot = %d\n", cfg->active_save_slot);
 
     fclose(f);
     return 0;

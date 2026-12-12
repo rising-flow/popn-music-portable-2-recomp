@@ -1,6 +1,7 @@
 /* popn_overlay -- In-Game Overlay Menu (Esc) for Pop'n Music Portable 2 Recomp. */
 
 #include "popn_overlay.h"
+#include "popn_save.h"
 
 #include <psprecomp/audio_hist.h>
 #include <psprecomp/window.h>
@@ -224,7 +225,9 @@ typedef enum {
     PAGE_SYNC = 4,
     PAGE_AUDIO = 5,
     PAGE_VIDEO = 6,
-    PAGE_EXTRAS = 7
+    PAGE_SAVES = 7,
+    PAGE_SAVE_SLOT = 8,
+    PAGE_EXTRAS = 9
 } ov_page;
 
 typedef enum {
@@ -235,6 +238,7 @@ typedef enum {
     ACT_GOTO_SYNC,
     ACT_GOTO_AUDIO,
     ACT_GOTO_VIDEO,
+    ACT_GOTO_SAVES,
     ACT_GOTO_EXTRAS,
     ACT_QUIT,
     /* Controls */
@@ -262,6 +266,13 @@ typedef enum {
     /* Extras */
     ACT_LANG_PLACEHOLDER = 260,
     ACT_P1_PLACEHOLDER,
+    /* Save Data Manager */
+    ACT_SAVE_SLOT_BASE = 270, /* +0..+4 for Slots 1..5 */
+    ACT_SAVE_SELECT = 280,
+    ACT_SAVE_CREATE_NORMAL,
+    ACT_SAVE_CREATE_FULL,
+    ACT_SAVE_APPLY_FULL,
+    ACT_SAVE_DELETE,
     /* Common */
     ACT_BACK = 300
 } ov_action;
@@ -279,6 +290,7 @@ static const ov_item k_page_main[] = {
     { "Sincronia / Offset",     ACT_GOTO_SYNC,     0, "Ajusta Audio Offset e Visual Offset separadamente em milissegundos. Exemplo: corrija se sente que precisa apertar antes da batida para tirar COOL." },
     { "Audio",                  ACT_GOTO_AUDIO,    0, "Controla o volume master e o tamanho do buffer de audio WASAPI. Exemplo: diminua o volume ou teste 10 ms para menor latencia." },
     { "Video",                  ACT_GOTO_VIDEO,    0, "Altera modo de tela (Janela/Sem Borda/Tela Cheia) e VSync. Exemplo: desligue VSync para cortar 1-2 frames de atraso visual." },
+    { "Gerenciar Saves (5)",    ACT_GOTO_SAVES,    0, "Gerencia 5 slots de perfis de save: criar, trocar, deletar ou ativar Full Unlock (100%). Exemplo: crie um perfil 100% no Slot 2 sem perder o Slot 1." },
     { "Extras (Em Breve)",      ACT_GOTO_EXTRAS,   0, "Espaco reservado para Traducao PT-BR/EN e Pack Pop'n Portable 1 (BYOD). Exemplo: ative ou desative expansoes sem alterar a ISO." },
     { "Sair do Jogo",           ACT_QUIT,          0, "Encerra Pop'n Music Portable 2 de forma limpa e salva as configuracoes. Exemplo: use esta opcao para fechar sem perder ajustes." },
 };
@@ -349,6 +361,9 @@ static int             g_sel = 0;
 static int             g_scroll = 0;
 static int             g_capture_slot = -1; /* >=0 when waiting for key/HID press */
 static int             g_capture_hid = 0;   /* 0=kbd, 1=hid */
+static int             g_save_sel_slot = 1; /* 1..5 currently inspected slot in PAGE_SAVE_SLOT */
+static int             g_save_del_confirm = 0;
+static popn_save_slot_info g_save_info[POPN_SAVE_SLOTS];
 static uint32_t        g_live_9btn_mask = 0;/* live 9-button state for visual indicator */
 
 static popn_input_config g_ov_cfg;
@@ -387,19 +402,35 @@ static void flush_cfg_to_disk(void) {
     }
 }
 
+static void refresh_save_slots(void) {
+    for (int i = 0; i < POPN_SAVE_SLOTS; i++) {
+        popn_save_get_slot_info(i + 1, &g_save_info[i]);
+    }
+}
+
 static int page_item_count(ov_page p) {
     switch (p) {
-    case PAGE_MAIN:     return (int)(sizeof(k_page_main) / sizeof(k_page_main[0]));
-    case PAGE_CONTROLS: return (int)(sizeof(k_page_controls) / sizeof(k_page_controls[0]));
-    case PAGE_KEY_KBD:  return POPN_SLOT_COUNT + 1; /* 11 slots + Voltar */
-    case PAGE_KEY_HID:  return POPN_SLOT_COUNT + 1;
-    case PAGE_SYNC:     return (int)(sizeof(k_page_sync) / sizeof(k_page_sync[0]));
-    case PAGE_AUDIO:    return (int)(sizeof(k_page_audio) / sizeof(k_page_audio[0]));
-    case PAGE_VIDEO:    return (int)(sizeof(k_page_video) / sizeof(k_page_video[0]));
-    case PAGE_EXTRAS:   return (int)(sizeof(k_page_extras) / sizeof(k_page_extras[0]));
+    case PAGE_MAIN:      return (int)(sizeof(k_page_main) / sizeof(k_page_main[0]));
+    case PAGE_CONTROLS:  return (int)(sizeof(k_page_controls) / sizeof(k_page_controls[0]));
+    case PAGE_KEY_KBD:   return POPN_SLOT_COUNT + 1; /* 11 slots + Voltar */
+    case PAGE_KEY_HID:   return POPN_SLOT_COUNT + 1;
+    case PAGE_SYNC:      return (int)(sizeof(k_page_sync) / sizeof(k_page_sync[0]));
+    case PAGE_AUDIO:     return (int)(sizeof(k_page_audio) / sizeof(k_page_audio[0]));
+    case PAGE_VIDEO:     return (int)(sizeof(k_page_video) / sizeof(k_page_video[0]));
+    case PAGE_SAVES:     return POPN_SAVE_SLOTS + 1; /* 5 slots + Voltar */
+    case PAGE_SAVE_SLOT: {
+        int exists = (g_save_sel_slot >= 1 && g_save_sel_slot <= POPN_SAVE_SLOTS)
+                   ? g_save_info[g_save_sel_slot - 1].exists : 0;
+        return exists ? 4 : 3;
+    }
+    case PAGE_EXTRAS:    return (int)(sizeof(k_page_extras) / sizeof(k_page_extras[0]));
     }
     return 0;
 }
+
+static const char *const k_save_slot_labels[POPN_SAVE_SLOTS] = {
+    "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5"
+};
 
 static ov_item get_page_item(ov_page p, int idx) {
     ov_item empty = { "", ACT_NONE, 0, "" };
@@ -411,6 +442,50 @@ static ov_item get_page_item(ov_page p, int idx) {
     case PAGE_AUDIO:    return k_page_audio[idx];
     case PAGE_VIDEO:    return k_page_video[idx];
     case PAGE_EXTRAS:   return k_page_extras[idx];
+    case PAGE_SAVES:
+        if (idx < POPN_SAVE_SLOTS) {
+            ov_item it = { k_save_slot_labels[idx], (ov_action)(ACT_SAVE_SLOT_BASE + idx), 0,
+                "Seleciona este perfil de save para criar, carregar, aplicar Full Unlock (100%) ou deletar. Exemplo: mantenha um save normal no Slot 1 e um 100% no Slot 2." };
+            return it;
+        } else {
+            ov_item it = { "Voltar", ACT_BACK, 0, "Retorna ao Menu Principal." };
+            return it;
+        }
+    case PAGE_SAVE_SLOT: {
+        int exists = (g_save_sel_slot >= 1 && g_save_sel_slot <= POPN_SAVE_SLOTS)
+                   ? g_save_info[g_save_sel_slot - 1].exists : 0;
+        if (!exists) {
+            if (idx == 0) {
+                ov_item it = { "Criar Novo Save (Normal)", ACT_SAVE_CREATE_NORMAL, 0,
+                    "Cria um perfil zerado com todos os 6 mapas do Party Mode prontos e ativa este slot. Exemplo: ideal para comecar a campanha do zero." };
+                return it;
+            } else if (idx == 1) {
+                ov_item it = { "Criar Save Full Unlock (100%)", ACT_SAVE_CREATE_FULL, 0,
+                    "Cria um perfil novo com TODAS as musicas, personagens, itens e mapas liberados (100%). Exemplo: perfeito para jogar qualquer musica no Free Play na hora." };
+                return it;
+            } else {
+                ov_item it = { "Voltar", ACT_BACK, 0, "Retorna a lista dos 5 slots de save." };
+                return it;
+            }
+        } else {
+            if (idx == 0) {
+                ov_item it = { "Usar / Carregar este Slot", ACT_SAVE_SELECT, 0,
+                    "Define este perfil como o save ativo e recarrega na memoria do jogo. Exemplo: troque de perfil e volte ao menu do jogo para atualizar as musicas." };
+                return it;
+            } else if (idx == 1) {
+                ov_item it = { "Aplicar Full Unlock (100%)", ACT_SAVE_APPLY_FULL, 0,
+                    "Desbloqueia 100% das musicas, personagens e itens NESTE save mantendo seus recordes. Exemplo: use para liberar tudo sem perder seus scores." };
+                return it;
+            } else if (idx == 2) {
+                ov_item it = { g_save_del_confirm ? "CONFIRMAR: DELETAR SAVE?" : "Deletar este Save", ACT_SAVE_DELETE, 0,
+                    "Remove permanentemente este slot de save (exige 2 confirmacoes para seguranca). Exemplo: apague um perfil de teste para liberar o slot." };
+                return it;
+            } else {
+                ov_item it = { "Voltar", ACT_BACK, 0, "Retorna a lista dos 5 slots de save." };
+                return it;
+            }
+        }
+    }
     case PAGE_KEY_KBD:
         if (idx < POPN_SLOT_COUNT) {
             ov_item it = { k_slot_labels[idx], (ov_action)(ACT_KBD_SLOT_BASE + idx), 0,
@@ -434,15 +509,22 @@ static ov_item get_page_item(ov_page p, int idx) {
 }
 
 static const char *page_title(ov_page p) {
+    static char slot_hdr[48];
     switch (p) {
-    case PAGE_MAIN:     return "POP'N RECOMP - MENU PRINCIPAL";
-    case PAGE_CONTROLS: return "CONTROLES (KEY CONFIG)";
-    case PAGE_KEY_KBD:  return "KEY CONFIG - TECLADO ARCADE";
-    case PAGE_KEY_HID:  return "KEY CONFIG - CONTROLE HID ARCADE";
-    case PAGE_SYNC:     return "SINCRONIA / OFFSET (AUDIO & VISUAL)";
-    case PAGE_AUDIO:    return "CONFIGURACOES DE AUDIO";
-    case PAGE_VIDEO:    return "CONFIGURACOES DE VIDEO";
-    case PAGE_EXTRAS:   return "EXTRAS E EXPANSOES";
+    case PAGE_MAIN:      return "POP'N RECOMP - MENU PRINCIPAL";
+    case PAGE_CONTROLS:  return "CONTROLES (KEY CONFIG)";
+    case PAGE_KEY_KBD:   return "KEY CONFIG - TECLADO ARCADE";
+    case PAGE_KEY_HID:   return "KEY CONFIG - CONTROLE HID ARCADE";
+    case PAGE_SYNC:      return "SINCRONIA / OFFSET (AUDIO & VISUAL)";
+    case PAGE_AUDIO:     return "CONFIGURACOES DE AUDIO";
+    case PAGE_VIDEO:     return "CONFIGURACOES DE VIDEO";
+    case PAGE_SAVES:     return "GERENCIAR SAVES (5 PERFIS)";
+    case PAGE_SAVE_SLOT:
+        snprintf(slot_hdr, sizeof slot_hdr, "SAVE DATA - SLOT %d%s",
+                 g_save_sel_slot,
+                 (g_save_sel_slot == popn_save_get_active_slot()) ? " (ATIVO)" : "");
+        return slot_hdr;
+    case PAGE_EXTRAS:    return "EXTRAS E EXPANSOES";
     }
     return "MENU";
 }
@@ -466,6 +548,19 @@ static void format_item_value(const ov_item *it, char *buf, size_t cap) {
             snprintf(buf, cap, "[APERTE BOTAO...]");
         } else {
             popn_input_format_hid_bind(g_ov_cfg.hid_slots[slot], buf, cap);
+        }
+        return;
+    }
+    if (it->action >= ACT_SAVE_SLOT_BASE && it->action < ACT_SAVE_SLOT_BASE + POPN_SAVE_SLOTS) {
+        int s = it->action - ACT_SAVE_SLOT_BASE;
+        const popn_save_slot_info *si = &g_save_info[s];
+        if (!si->exists) {
+            snprintf(buf, cap, "%s[Vazio]", si->is_active ? "* " : "");
+        } else {
+            snprintf(buf, cap, "%s%s [%s]",
+                     si->is_active ? "* " : "",
+                     si->player_name[0] ? si->player_name : "POPN",
+                     si->is_full_unlock ? "100%" : "Normal");
         }
         return;
     }
@@ -523,6 +618,8 @@ static void goto_page(ov_page p) {
     g_sel = 0;
     g_scroll = 0;
     g_capture_slot = -1;
+    g_save_del_confirm = 0;
+    if (p == PAGE_SAVES || p == PAGE_SAVE_SLOT) refresh_save_slots();
     bump_gen();
 }
 
@@ -534,6 +631,8 @@ static void go_back(void) {
     }
     if (g_page == PAGE_KEY_KBD || g_page == PAGE_KEY_HID) {
         goto_page(PAGE_CONTROLS);
+    } else if (g_page == PAGE_SAVE_SLOT) {
+        goto_page(PAGE_SAVES);
     } else if (g_page != PAGE_MAIN) {
         goto_page(PAGE_MAIN);
     } else {
@@ -562,6 +661,14 @@ static void activate_item(const ov_item *it, int dir, int fast) {
         }
         return;
     }
+    if (it->action >= ACT_SAVE_SLOT_BASE && it->action < ACT_SAVE_SLOT_BASE + POPN_SAVE_SLOTS) {
+        if (dir == 0) {
+            g_save_sel_slot = (it->action - ACT_SAVE_SLOT_BASE) + 1;
+            goto_page(PAGE_SAVE_SLOT);
+        }
+        return;
+    }
+    if (it->action != ACT_SAVE_DELETE) g_save_del_confirm = 0;
     switch (it->action) {
     case ACT_RESUME:
         atomic_store(&g_open, 0);
@@ -574,7 +681,69 @@ static void activate_item(const ov_item *it, int dir, int fast) {
     case ACT_GOTO_SYNC:     goto_page(PAGE_SYNC); break;
     case ACT_GOTO_AUDIO:    goto_page(PAGE_AUDIO); break;
     case ACT_GOTO_VIDEO:    goto_page(PAGE_VIDEO); break;
+    case ACT_GOTO_SAVES:    goto_page(PAGE_SAVES); break;
     case ACT_GOTO_EXTRAS:   goto_page(PAGE_EXTRAS); break;
+    case ACT_SAVE_SELECT:
+        if (dir == 0) {
+            if (popn_save_select_slot(g_save_sel_slot) == 0) {
+                g_ov_cfg.active_save_slot = g_save_sel_slot;
+                apply_cfg_live();
+                refresh_save_slots();
+                char msg[96];
+                snprintf(msg, sizeof msg, "Slot %d carregado! Volte ao menu para atualizar.", g_save_sel_slot);
+                set_status(msg);
+            } else {
+                set_status("Erro ao carregar este slot.");
+            }
+        }
+        break;
+    case ACT_SAVE_CREATE_NORMAL:
+    case ACT_SAVE_CREATE_FULL:
+        if (dir == 0) {
+            int full = (it->action == ACT_SAVE_CREATE_FULL) ? 1 : 0;
+            if (popn_save_create_slot(g_save_sel_slot, full) == 0) {
+                g_ov_cfg.active_save_slot = g_save_sel_slot;
+                apply_cfg_live();
+                refresh_save_slots();
+                g_sel = 0;
+                char msg[96];
+                snprintf(msg, sizeof msg, "Slot %d criado (%s) e ativado!",
+                         g_save_sel_slot, full ? "Full Unlock 100%" : "Normal");
+                set_status(msg);
+            } else {
+                set_status("Erro ao criar save neste slot.");
+            }
+        }
+        break;
+    case ACT_SAVE_APPLY_FULL:
+        if (dir == 0) {
+            if (popn_save_apply_full_unlock(g_save_sel_slot) == 0) {
+                refresh_save_slots();
+                char msg[96];
+                snprintf(msg, sizeof msg, "Full Unlock (100%%) aplicado no Slot %d!", g_save_sel_slot);
+                set_status(msg);
+            } else {
+                set_status("Erro ao aplicar Full Unlock.");
+            }
+        }
+        break;
+    case ACT_SAVE_DELETE:
+        if (dir == 0) {
+            if (!g_save_del_confirm) {
+                g_save_del_confirm = 1;
+                set_status("Aperte confirmar novamente para DELETAR o slot!");
+                bump_gen();
+            } else {
+                popn_save_delete_slot(g_save_sel_slot);
+                g_save_del_confirm = 0;
+                refresh_save_slots();
+                g_sel = 0;
+                char msg[96];
+                snprintf(msg, sizeof msg, "Slot %d deletado.", g_save_sel_slot);
+                set_status(msg);
+            }
+        }
+        break;
     case ACT_BACK:          go_back(); break;
     case ACT_QUIT:
         apply_cfg_live();
@@ -1098,6 +1267,9 @@ int popn_overlay_run_self_tests(void) {
     OV_CHECK(g_page == PAGE_MAIN && popn_overlay_is_open() == 1, "Esc from submenu returns to Main");
     popn_overlay_on_escape();
     OV_CHECK(popn_overlay_is_open() == 0, "Esc from Main closes overlay");
+
+    /* 8. Save Manager (5 slots, Full Unlock, MSICON.pak MapInit.arc auto-populate) */
+    OV_CHECK(popn_save_run_self_tests() == 0, "Save Manager 5-slot + Full Unlock + MapInit.arc self-tests pass");
 
     remove(g_cfg_path);
     fprintf(stdout, "popn_overlay self-tests: %d passed, %d failed\n", pass, fail);

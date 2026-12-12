@@ -86,6 +86,7 @@ typedef struct {
     int              audio_buf_ms;             /* 10, 16, 32 ms */
     int              vsync;                    /* 1=on, 0=off */
     int              display_mode;             /* 0=windowed, 1=borderless, 2=fullscreen */
+    int              active_save_slot;         /* 1..5 (Save Manager profile slot) */
 } popn_input_config;
 
 /* Initialize defaults (CFVGBHNJM, standard HID b0..b10, Pop'n cabinet menu navigation). */

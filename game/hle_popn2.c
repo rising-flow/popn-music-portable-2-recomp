@@ -8,6 +8,7 @@
 #include <psprecomp/render.h>
 
 #include "at3_dec.h"
+#include "popn_save.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -431,6 +432,10 @@ static void hle_SavedataInitStart(void) {
             uint32_t buf = psp_read32(params + SD_BUF);
             uint32_t len = psp_read32(params + SD_DATASIZE);
             void *p = len ? psp_mem_ptr(buf, len) : NULL;
+            if (p && len == POPN_SAVE_SIZE && strcmp(file, "POP2DAT") == 0) {
+                popn_save_on_game_write((uint8_t *)p, len);
+                psp_mem_note_write(buf, len);
+            }
             if (!p || savedata_write(path, p, len) != 0) {
                 res = (mode >= 12) ? 0x80110321u : 0x80110381u;
             } else if (trace_enabled("POPN2_TRACE_UTIL")) {
@@ -444,6 +449,11 @@ static void hle_SavedataInitStart(void) {
             void *p = cap ? psp_mem_ptr(buf, cap) : NULL;
             int n = p ? savedata_read(path, p, cap) : -1;
             if (n >= 0) {
+                if (p && (uint32_t)n == POPN_SAVE_SIZE && strcmp(file, "POP2DAT") == 0) {
+                    if (popn_save_ensure_party_maps((uint8_t *)p, (size_t)n, psp_io_root()) == 1) {
+                        savedata_write(path, p, (uint32_t)n);
+                    }
+                }
                 if (p) psp_mem_note_write(buf, (uint32_t)n);
                 psp_write32(params + SD_DATASIZE, (uint32_t)n);
                 if (trace_enabled("POPN2_TRACE_UTIL"))
@@ -507,10 +517,15 @@ static void hle_MsgDialogInitStart(void) {
     uint32_t params = psp_arg(0);
     if (params) {
         psp_write32(params + 44, 0);
+        uint32_t opts = psp_read32(params + 0x23C);
         /* SceUtilityMsgDialogParams.buttonPressed (+0x240):
-         * 1 = PSP_UTILITY_MSGDIALOG_RESULT_YES1 (so "Create new savedata?" answers YES
-         * and runs MSICON/MapInit.arc to initialize all 6 Party Mode maps!). */
-        psp_write32(params + 0x240, 1);
+         * 1 = YES1, 2 = NO.
+         * Respect PSP_UTILITY_MSGDIALOG_OPTION_DEFAULT_NO (0x100):
+         * dialogs with DEFAULT_NO (e.g. options=0x111 "Continue without saving?")
+         * return NO (2), while normal YES/NO dialogs (e.g. options=0x11 "Create new savedata?")
+         * return YES1 (1) so MSICON/MapInit.arc initializes all 6 Party Mode maps! */
+        uint32_t btn = (opts & 0x100u) ? 2u : 1u;
+        psp_write32(params + 0x240, btn);
     }
     g_msgdialog_status = 2;
     psp_ret(SCE_KERNEL_ERROR_OK);
