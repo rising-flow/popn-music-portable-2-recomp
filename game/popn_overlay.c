@@ -1064,8 +1064,11 @@ int popn_overlay_get_visual_offset_ms(void) {
     return atomic_load(&g_visual_offset_ms);
 }
 
+#define POPN_VISUAL_BASE_OFFSET_MS (-9)
+
 uint32_t popn_overlay_apply_visual_offset(uint32_t song_ms) {
-    int off = atomic_load_explicit(&g_visual_offset_ms, memory_order_relaxed);
+    /* Calibrated Pop'n baseline: -9 ms visual baked in as the new 0 ms reference. */
+    int off = atomic_load_explicit(&g_visual_offset_ms, memory_order_relaxed) + POPN_VISUAL_BASE_OFFSET_MS;
     if (off == 0) return song_ms;
     int64_t adj = (int64_t)(int32_t)song_ms + (int64_t)off;
     if (adj < 0) adj = 0;
@@ -1112,10 +1115,12 @@ int popn_overlay_run_self_tests(void) {
     OV_CHECK(g_ov_cfg.visual_offset_ms == -1, "Visual Offset decrements by 1 (-1 ms)");
     OV_CHECK(psp_audio_get_bgm_offset_ms() == 6, "Audio Offset propagates live to audio_hist");
     OV_CHECK(popn_overlay_get_visual_offset_ms() == -1, "Visual Offset propagates live");
-    OV_CHECK(popn_overlay_apply_visual_offset(1000) == 999, "Visual Offset -1ms shifts 1000ms -> 999ms");
+    OV_CHECK(popn_overlay_apply_visual_offset(1000) == 990, "Visual Offset -1ms + (-9ms base) shifts 1000ms -> 990ms");
     OV_CHECK(popn_overlay_apply_visual_offset(0) == 0, "Visual Offset clamps >= 0 (no underflow)");
+    atomic_store(&g_visual_offset_ms, 0);
+    OV_CHECK(popn_overlay_apply_visual_offset(1000) == 991, "Visual Offset 0ms applies calibrated -9ms base (1000ms -> 991ms)");
     atomic_store(&g_visual_offset_ms, 20);
-    OV_CHECK(popn_overlay_apply_visual_offset(1000) == 1020, "Visual Offset +20ms shifts 1000ms -> 1020ms");
+    OV_CHECK(popn_overlay_apply_visual_offset(1000) == 1011, "Visual Offset +20ms + (-9ms base) shifts 1000ms -> 1011ms");
     atomic_store(&g_visual_offset_ms, -1);
 
     /* 4. Master volume adjusts by 1% and clamps 0..100 */

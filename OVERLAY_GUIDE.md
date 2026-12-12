@@ -68,5 +68,6 @@
   - Relógio de *judgement* (`0x000764C8` em `popn2_funcs_059.c`) mantido **intocado** → **Audio Offset** e **Visual Offset** 100% independentes com a mesma convenção de sinal (`+ms` compensa atraso de saída do PC).
 - [x] Hook idempotente automatizado em [scripts/build_popn2.py](scripts/build_popn2.py).
 - [x] Corrigido *key-repeat* (underflow `uint32_t`), passo de `1` em `1` (`Shift` = `5`), aviso anti-golpe na tela principal e cache de geração Vulkan (`gen=1` quando fechado) eliminando queda de frames ao sair do overlay.
+- [x] **Calibração base incorporada como novo `0 ms / 0 ms`:** `+9 ms` de áudio (`audio_hist.c`) e `-9 ms` de vídeo (`popn_overlay.c`) aplicados como referência padrão interna (ajustes do usuário no Overlay somam a partir daí).
 - [x] Atualizado [scripts/patches/psprecomp-popn2.patch](scripts/patches/psprecomp-popn2.patch).
 - [x] Testes: `--test-overlay` **76 passed, 0 failed**; `--test-controls` **34 passed, 0 failed**.
