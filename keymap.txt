@@ -1,0 +1,25 @@
+# Pop'n Music Portable 2 - Configuracao de Teclado (Windows x64)
+#
+# Formato: acao=tecla (uma por linha, linhas com # sao comentarios)
+# Nomes de teclas aceitos: nomes padrao SDL2 (ex: Up, Down, Left, Right,
+# Return, Backspace, Space, a-z, 0-9, Tab, LShift, RShift, etc.).
+# Teclas reservadas pelo host: Escape, F9, F11, F12.
+#
+# Botoes do PSP:
+#   D-pad:    up, down, left, right
+#   Face:     circle (confirma em jogos JP), cross (cancela), square, triangle
+#   Ombros:   l, r
+#   Sistema:  start, select
+
+up=Up
+down=Down
+left=Left
+right=Right
+cross=z
+circle=x
+square=a
+triangle=s
+l=q
+r=w
+start=Return
+select=Backspace

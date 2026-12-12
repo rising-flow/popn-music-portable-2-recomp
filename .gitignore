@@ -1,0 +1,40 @@
+# Game images and anything derived from them (NEVER commit)
+isos/
+*.iso
+*.ISO
+*.cso
+*.CSO
+*.zso
+*.ZSO
+*.chd
+*.CHD
+*.pbp
+*.PBP
+*.elf
+*.ELF
+*.prx
+*.PRX
+*.bin
+*.BIN
+
+# Working directories, extracted discs, generated C and builds
+work/
+data/
+disc/
+module/
+gen/
+build/
+build-*/
+dist/
+# Local virtual environment & portable toolchain
+.venv/
+tools/
+refs/
+
+# Logs, captures, dumps
+*.ppm
+*.log
+crashes/
+textures/
+textures-dump*/
+texqueue/

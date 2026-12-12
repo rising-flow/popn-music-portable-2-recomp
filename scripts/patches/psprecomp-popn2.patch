@@ -1,0 +1,603 @@
+diff --git a/src/hle/audio_hist.c b/src/hle/audio_hist.c
+index 4ec6714..2778672 100644
+--- a/src/hle/audio_hist.c
++++ b/src/hle/audio_hist.c
+@@ -205,7 +205,7 @@ static void audio_callback(void *userdata, Uint8 *stream, int len) {
+                 psp_log(
+                         "audio[%llus] ch%d level=%u/%u cb=%u/%u n=%u underruns=%llu scene=%u lat=%.1f\n",
+                         (unsigned long long)((now - g_start_us) / 1000000u), ch,
+-                        g_ring[ch].count, g_target,
++                        g_ring[ch].count, g_ring[ch].target,
+                         g_cb_min[ch], g_cb_max[ch], g_cb_n[ch],
+                         (unsigned long long)g_ring[ch].underruns, scene,
+                         g_ring[ch].lat_n ? g_ring[ch].lat_sum / (double)g_ring[ch].lat_n : 0.0);
+@@ -223,7 +223,7 @@ static int audio_buf_ms_cfg(void) {
+ #ifdef __ANDROID__
+         return 40;
+ #else
+-        return 32;
++        return 16;
+ #endif
+     }
+     if (!strcmp(e, "low")) return 16;
+@@ -374,15 +374,13 @@ void psprecomp_audio_report(void) {
+ /* PSP volumes run 0..0x8000 (unity). */
+ static int scale_vol(int v) { return v < 0 ? 0 : v > 0x8000 ? 0x8000 : v; }
+ 
+-/* Channels that deliver small blocks (the keysounds, 256 frames) sit about
+- * half a big block closer to the speaker than the music (2048 frames), because
+- * latency per sample is the level at enqueue plus (block - 1) / 2. Letting
+- * them queue a little more evens it out. The criterion is the block size, not
+- * the channel number. EMOTIONALSENSE_KEY_TRIM=<frames> adjusts it. */
++/* Optional extra queue trim for small-block channels (default 0 so SAS
++ * keysounds stay low-latency and in sync with BGM-slaved rhythm clocks).
++ * EMOTIONALSENSE_KEY_TRIM=<frames> overrides it. */
+ static uint32_t key_trim_for(uint32_t block) {
+     if (block > 256) return 0;
+     static int init;
+-    static uint32_t trim = 512;
++    static uint32_t trim = 0;
+     if (!init) {
+         init = 1;
+         const char *e = getenv("EMOTIONALSENSE_KEY_TRIM");
+@@ -433,34 +431,38 @@ void psp_audio_output(int channel, int leftvol, int rightvol,
+     r->blocks++;
+     r->dry = 0;                 /* the ring is fed again: next dry is a new one */
+ 
+-    /* Prefill: one target for every channel, so keysounds and BGM have the
+-     * same latency. The largest guest block sets the floor (2048 frames =
+-     * 46 ms), plus the device period, measured jitter and margin. */
+-    if (!g_target) {
+-        const char *e = getenv("EMOTIONALSENSE_AUDIO_LATENCY_MS");
+-        int ms = e ? atoi(e) : audio_buf_ms_cfg();
++    /* Per-channel prefill target modeled after PSP hardware double-buffered DMA:
++     * - Small-block channels (e.g. 256-sample SAS keysounds) stay low-latency
++     *   (device period + jitter), keeping button response tight and aligned
++     *   with BGM-slaved chart clocks.
++     * - Large-block channels (e.g. 2048-sample ATRAC3+ BGM) pace at block +
++     *   device period so when sceAudioOutputPannedBlocking returns, the start
++     *   of the submitted block is just reaching the speakers, matching PSP DMA. */
++    uint32_t dev_floor = (uint32_t)g_dev_samples + JITTER_SAMPLES;
++    int ms_opt = audio_buf_ms_cfg();
++    if (ms_opt >= 20) dev_floor += MARGIN_SAMPLES;
++    uint32_t ch_target;
++    if (r->block > 512) {
++        ch_target = r->block + (uint32_t)g_dev_samples;
++        if (ch_target < dev_floor) ch_target = dev_floor;
++    } else {
++        ch_target = dev_floor;
++    }
++    const char *lat_env = getenv("EMOTIONALSENSE_AUDIO_LATENCY_MS");
++    if (lat_env && lat_env[0]) {
++        int ms = atoi(lat_env);
+         uint32_t cfg = ms > 0 ? (uint32_t)ms * AUDIO_OUT_FREQ / 1000 : 0;
+-        uint32_t base = (uint32_t)g_dev_samples + JITTER_SAMPLES + (ms < 20 ? 0u : (uint32_t)MARGIN_SAMPLES);
+-        g_target = base > cfg ? base : cfg;
+-        psp_perf_note("audio: prefill target %u frames (%.1f ms): option %d ms, device %d frames\n", g_target,
+-                      g_target * 1000.0 / AUDIO_OUT_FREQ, ms, g_dev_samples);
++        if (cfg > ch_target) ch_target = cfg;
+     }
+-    uint32_t blk_cap = r->block > (uint32_t)g_dev_samples * 2u ? (uint32_t)g_dev_samples * 2u : r->block;
+-    int ms_opt = audio_buf_ms_cfg();
+-    uint32_t floor = blk_cap + JITTER_SAMPLES + (ms_opt < 20 ? 0u : (uint32_t)MARGIN_SAMPLES);
+-    if (floor > g_target) {
+-        g_target = floor;
+-        for (int c = 0; c < AUDIO_CHANNELS; c++) {
+-            audio_ring *o = &g_ring[c];
+-            if (o->target && o->target < g_target) {
+-                o->target = g_target;
+-                o->active = 0;   /* re-prefill to the new common target */
+-            }
+-        }
++    if (ch_target > RING_SAMPLES / 2) ch_target = RING_SAMPLES / 2;
++    if (r->target != ch_target) {
++        r->target = ch_target;
++        psp_perf_note("audio: ch%d prefill target %u frames (%.1f ms): block=%u, device=%d frames\n",
++                      ci, r->target, r->target * 1000.0 / AUDIO_OUT_FREQ, r->block, g_dev_samples);
+     }
+-    if (g_target > RING_SAMPLES / 2) g_target = RING_SAMPLES / 2;
+-    if (!r->target) r->target = g_target;
+-    if (!r->active && !r->stopping && r->count >= r->target) r->active = 1;
++    if (!g_target || ch_target > g_target) g_target = ch_target;
++    uint32_t arm_at = (r->block > 512) ? r->block : r->target;
++    if (!r->active && !r->stopping && r->count >= arm_at) r->active = 1;
+     pthread_mutex_unlock(&g_lock);
+ 
+     /* Histogram (diagnostic only; racy counters are fine across threads). */
+@@ -520,7 +522,7 @@ void psp_audio_wait(int channel, uint64_t play_us) {
+     for (;;) {
+         pthread_mutex_lock(&g_lock);
+         uint32_t level = g_ring[channel].count;
+-        uint32_t target = g_target;
++        uint32_t target = g_ring[channel].target;
+         if (target) target += g_ring[channel].trim;
+         pthread_mutex_unlock(&g_lock);
+         if (!target || level <= target) break;
+diff --git a/src/hle/display.c b/src/hle/display.c
+index e532b51..627429c 100644
+--- a/src/hle/display.c
++++ b/src/hle/display.c
+@@ -459,17 +459,19 @@ static void trace_vbdt(void) {
+ }
+ 
+ static void hle_WaitVblank(void) {
+-    g_vblank_count++;
+-    if (psp_perf_on) psp_perf_frame();
+-    trace_vbdt();
+-    if (trace_fps_on()) trace_fps_vblank();
+-    if (getenv("EMOTIONALSENSE_DEBUG_FB") && (g_vblank_count % 100) == 0) {
+-        psp_log("vblank %llu\n", (unsigned long long)g_vblank_count);
+-    }
+-    /* A frame boundary is the guest asking for time to pass, so it is the third
+-     * point where an interrupt is delivered (src/hle/intrman.c) -- and, on one
+-     * CPU, the most natural place to hand the CPU over. */
++    static uint64_t g_last_vb_us;
+     psp_threadman_frame_wait();
++    uint64_t now_us = psp_clock_us();
++    if (!g_vblank_count || now_us >= g_last_vb_us + 8000ull) {
++        g_last_vb_us = now_us;
++        g_vblank_count++;
++        if (psp_perf_on) psp_perf_frame();
++        trace_vbdt();
++        if (trace_fps_on()) trace_fps_vblank();
++        if (getenv("EMOTIONALSENSE_DEBUG_FB") && (g_vblank_count % 100) == 0) {
++            psp_log("vblank %llu\n", (unsigned long long)g_vblank_count);
++        }
++    }
+     /* EMOTIONALSENSE_EXP_SKIPVB=N (with EMOTIONALSENSE_EXP_FROM=<vblank>):
+      * experiment, not behaviour. Every N-th vblank takes two frame periods, as
+      * if the host had missed one, so the guest sees 60*(N-1)/N vblanks per
+diff --git a/src/hle/sascore.c b/src/hle/sascore.c
+index 235337e..68bae5b 100644
+--- a/src/hle/sascore.c
++++ b/src/hle/sascore.c
+@@ -17,6 +17,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <pthread.h>
++
++static pthread_mutex_t g_sas_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
+ /* PSPRECOMP_TRACE_SAS=1 logs every voice setup call with its arguments. The
+  * quickest answer to "a sound started and nothing came out". */
+@@ -52,11 +55,14 @@ typedef struct {
+ 
+     uint32_t pitch;         /* 0x1000 == 1.0 */
+     uint32_t frac;          /* resampling accumulator, 12-bit fraction */
++    int16_t  cur_sample;    /* current sample for linear interpolation */
++    int16_t  next_sample;   /* next sample for linear interpolation */
++    int      interp_primed;
+ 
+     int32_t  vol_l, vol_r;  /* 0x1000 == unity */
+     int      env_state;
+     int32_t  env;           /* 0 .. 0x40000000 */
+-    int32_t  attack_rate, decay_rate, sustain_level, release_rate;
++    int32_t  attack_rate, decay_rate, sustain_rate, sustain_level, release_rate;
+ 
+     int      playing;
+     int      ended;
+@@ -73,11 +79,15 @@ static uint64_t  g_frames_rendered;
+ static uint64_t  g_samples_nonzero;
+ 
+ void psp_sas_reset(void) {
++    pthread_mutex_lock(&g_sas_lock);
+     memset(g_voice, 0, sizeof g_voice);
+     for (int i = 0; i < SAS_VOICES; i++) {
+         g_voice[i].pitch = 0x1000;
+         g_voice[i].vol_l = 0x1000;
+         g_voice[i].vol_r = 0x1000;
++        g_voice[i].attack_rate = 0x40000000;
++        g_voice[i].sustain_level = 0x40000000;
++        g_voice[i].release_rate = 0x40000000 / 256;
+     }
+     g_grain = 256;
+     g_max_voices = SAS_VOICES;
+@@ -85,6 +95,7 @@ void psp_sas_reset(void) {
+     g_sample_rate = 44100;
+     g_frames_rendered = 0;
+     g_samples_nonzero = 0;
++    pthread_mutex_unlock(&g_sas_lock);
+ }
+ 
+ void psp_sas_init(void) { psp_sas_reset(); }
+@@ -116,6 +127,7 @@ static int decode_block(sas_voice *v) {
+     uint8_t flags = psp_read8(at + 1);
+ 
+     int shift  = hdr & 0x0F;
++    if (shift > 12) shift = 9;           /* Sony VAG spec: out-of-range shift acts as 9 */
+     int filter = (hdr >> 4) & 0x0F;
+     if (filter > 4) filter = 0;          /* out of range: treat as no prediction */
+ 
+@@ -129,7 +141,7 @@ static int decode_block(sas_voice *v) {
+         /* Sign-extend the 4-bit sample into the top of a 16-bit word, then
+          * shift down. Shifting the nibble directly loses the sign. */
+         int s = (int)((int16_t)(nib << 12)) >> shift;
+-        s += (VAG_F0[filter] * v->hist1 + VAG_F1[filter] * v->hist2) >> 6;
++        s += (VAG_F0[filter] * v->hist1 + VAG_F1[filter] * v->hist2 + 32) >> 6;
+         s = clamp16(s);
+ 
+         v->decoded[i] = (int16_t)s;
+@@ -146,54 +158,96 @@ static int decode_block(sas_voice *v) {
+     return 1;
+ }
+ 
++/* Pull the next decoded source sample from a voice. Returns 0 on EOF. */
++static int voice_next_sample(sas_voice *v, int16_t *out) {
++    if (v->is_pcm) {
++        if (v->pos + 2 > v->vag_size) {
++            if (v->loop && v->vag_size >= 2) {
++                v->pos = v->loop_pos;
++            } else {
++                return 0;
++            }
++        }
++        *out = (int16_t)psp_read16(v->vag_addr + v->pos);
++        v->pos += 2;
++        return 1;
++    }
++    if (!v->decoded_valid || v->sample_idx >= 28) {
++        v->sample_idx = 0;
++        if (!decode_block(v)) return 0;
++    }
++    *out = v->decoded[v->sample_idx++];
++    return 1;
++}
++
+ /* Advance the envelope by one sample and return its current level, 0..0x40000000. */
+ static int32_t step_envelope(sas_voice *v) {
+     switch (v->env_state) {
+     case ENV_ATTACK:
+-        v->env += v->attack_rate;
+-        if (v->env >= 0x40000000) { v->env = 0x40000000; v->env_state = ENV_DECAY; }
++        if (v->attack_rate <= 0 || v->attack_rate >= 0x40000000) {
++            v->env = 0x40000000;
++            v->env_state = ENV_DECAY;
++        } else {
++            v->env += v->attack_rate;
++            if (v->env >= 0x40000000) { v->env = 0x40000000; v->env_state = ENV_DECAY; }
++        }
+         break;
+     case ENV_DECAY:
+-        v->env -= v->decay_rate;
+-        if (v->env <= v->sustain_level) { v->env = v->sustain_level; v->env_state = ENV_SUSTAIN; }
++        if (v->decay_rate <= 0 || v->env <= v->sustain_level) {
++            v->env = v->sustain_level;
++            v->env_state = ENV_SUSTAIN;
++        } else {
++            v->env -= v->decay_rate;
++            if (v->env <= v->sustain_level) { v->env = v->sustain_level; v->env_state = ENV_SUSTAIN; }
++        }
++        break;
++    case ENV_SUSTAIN:
++        /* Real PSP sustain phase holds at sustain_level unless sustain_rate is non-zero
++         * (with default decreasing mode). Small rates like 100 decay imperceptibly slowly. */
++        if (v->sustain_rate > 0) {
++            v->env -= v->sustain_rate;
++            if (v->env < 0) v->env = 0;
++        }
+         break;
+     case ENV_RELEASE:
+-        v->env -= v->release_rate;
++        if (v->release_rate <= 0) {
++            v->env = 0;
++        } else {
++            v->env -= v->release_rate;
++        }
+         if (v->env <= 0) { v->env = 0; v->env_state = ENV_OFF; v->playing = 0; v->ended = 1; }
+         break;
+-    case ENV_SUSTAIN:
+     default:
+         break;
+     }
+     return v->env;
+ }
+ 
+-/* Render `samples` stereo frames, summing every active voice. */
++/* Render `samples` stereo frames, summing every active voice with linear interpolation. */
+ static void render(int32_t *mix_l, int32_t *mix_r, uint32_t samples) {
+     memset(mix_l, 0, samples * sizeof *mix_l);
+     memset(mix_r, 0, samples * sizeof *mix_r);
+ 
++    pthread_mutex_lock(&g_sas_lock);
+     for (uint32_t vi = 0; vi < g_max_voices; vi++) {
+         sas_voice *v = &g_voice[vi];
+         if (!v->playing || v->paused || !v->vag_addr) continue;
+ 
++        if (!v->interp_primed) {
++            if (!voice_next_sample(v, &v->cur_sample)) {
++                v->playing = 0; v->ended = 1; continue;
++            }
++            if (!voice_next_sample(v, &v->next_sample)) {
++                v->next_sample = v->cur_sample;
++                v->end_pending = 2; /* cur_sample is the very last sample */
++            }
++            v->interp_primed = 1;
++        }
++
+         for (uint32_t i = 0; i < samples; i++) {
+-            int32_t s;
+-            if (v->is_pcm) {
+-                if (v->pos + 2 > v->vag_size) {
+-                    if (v->loop && v->vag_size >= 2) {
+-                        v->pos = v->loop_pos;
+-                    } else {
+-                        v->playing = 0; v->ended = 1; break;
+-                    }
+-                }
+-                s = (int32_t)(int16_t)psp_read16(v->vag_addr + v->pos);
+-            } else {
+-                if (!v->decoded_valid || v->sample_idx >= 28) {
+-                    v->sample_idx = 0;
+-                    if (!decode_block(v)) { v->playing = 0; v->ended = 1; break; }
+-                }
+-                s = v->decoded[v->sample_idx];
++            int32_t s = v->cur_sample;
++            if (v->frac) {
++                s += (((int32_t)v->next_sample - (int32_t)v->cur_sample) * (int32_t)v->frac) >> 12;
+             }
+ 
+             int32_t env = step_envelope(v);
+@@ -209,26 +263,19 @@ static void render(int32_t *mix_l, int32_t *mix_r, uint32_t samples) {
+             v->frac += v->pitch;
+             while (v->frac >= 0x1000) {
+                 v->frac -= 0x1000;
+-                if (v->is_pcm) {
+-                    v->pos += 2;
+-                    if (v->pos + 2 > v->vag_size) {
+-                        if (v->loop && v->vag_size >= 2) {
+-                            v->pos = v->loop_pos;
+-                        } else {
+-                            v->playing = 0; v->ended = 1; break;
+-                        }
+-                    }
+-                } else {
+-                    v->sample_idx++;
+-                    if (v->sample_idx >= 28) {
+-                        v->sample_idx = 0;
+-                        if (!decode_block(v)) { v->playing = 0; v->ended = 1; break; }
+-                    }
++                if (v->end_pending == 2) {
++                    v->playing = 0; v->ended = 1; break;
++                }
++                v->cur_sample = v->next_sample;
++                if (!voice_next_sample(v, &v->next_sample)) {
++                    v->next_sample = 0;
++                    v->end_pending = 2;
+                 }
+             }
+             if (!v->playing) break;
+         }
+     }
++    pthread_mutex_unlock(&g_sas_lock);
+ }
+ 
+ /* ---- the calls ----------------------------------------------------------- */
+@@ -255,6 +302,7 @@ static void hle_SetVoice(void) {
+     /* (sasCore, voice, vagAddr, size, loopmode) */
+     sas_voice *v = voice_arg();
+     if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
++    pthread_mutex_lock(&g_sas_lock);
+     v->vag_addr = psp_arg(2);
+     v->vag_size = psp_arg(3);
+     v->loop     = (int)psp_arg(4);
+@@ -264,7 +312,9 @@ static void hle_SetVoice(void) {
+     v->sample_idx = 0;
+     v->hist1 = v->hist2 = 0;
+     v->decoded_valid = 0;
++    v->interp_primed = 0;
+     v->is_pcm = 0;
++    pthread_mutex_unlock(&g_sas_lock);
+     psp_ret(SCE_KERNEL_ERROR_OK);
+ }
+ 
+@@ -273,6 +323,7 @@ static void hle_SetVoicePCM(void) {
+     /* (sasCore, voice, pcmAddr, size, loopmode) */
+     sas_voice *v = voice_arg();
+     if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
++    pthread_mutex_lock(&g_sas_lock);
+     v->vag_addr = psp_arg(2);
+     v->vag_size = psp_arg(3);
+     v->loop     = (int)psp_arg(4);
+@@ -282,7 +333,9 @@ static void hle_SetVoicePCM(void) {
+     v->sample_idx = 0;
+     v->hist1 = v->hist2 = 0;
+     v->decoded_valid = 0;
++    v->interp_primed = 0;
+     v->is_pcm = 1;
++    pthread_mutex_unlock(&g_sas_lock);
+     psp_ret(SCE_KERNEL_ERROR_OK);
+ }
+ 
+@@ -290,7 +343,9 @@ static void hle_SetPitch(void) {
+     SAS_LOG("sas: SetPitch v%u 0x%X\n", psp_arg(1), psp_arg(2));
+     sas_voice *v = voice_arg();
+     if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
++    pthread_mutex_lock(&g_sas_lock);
+     v->pitch = psp_arg(2);
++    pthread_mutex_unlock(&g_sas_lock);
+     psp_ret(SCE_KERNEL_ERROR_OK);
+ }
+ 
+@@ -299,34 +354,67 @@ static void hle_SetVolume(void) {
+     /* (sasCore, voice, l, r, el, er) -- the last two are the reverb sends. */
+     sas_voice *v = voice_arg();
+     if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
++    pthread_mutex_lock(&g_sas_lock);
+     v->vol_l = (int32_t)psp_arg(2);
+     v->vol_r = (int32_t)psp_arg(3);
++    pthread_mutex_unlock(&g_sas_lock);
+     psp_ret(SCE_KERNEL_ERROR_OK);
+ }
+ 
+ static void hle_SetADSR(void) {
+-    /* (sasCore, voice, flags, attack, decay, sustain, release) */
++    SAS_LOG("sas: SetADSR v%u flags=0x%X a=0x%X d=0x%X s=0x%X r=0x%X\n",
++            psp_arg(1), psp_arg(2), psp_arg(3), psp_arg(4), psp_arg(5), psp_arg(6));
++    /* (sasCore, voice, flags, attackRate, decayRate, sustainRate, releaseRate) */
+     sas_voice *v = voice_arg();
+     if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
+     uint32_t flags = psp_arg(2);
++    pthread_mutex_lock(&g_sas_lock);
+     if (flags & 1) v->attack_rate  = (int32_t)psp_arg(3);
+     if (flags & 2) v->decay_rate   = (int32_t)psp_arg(4);
+-    if (flags & 4) v->sustain_level= (int32_t)psp_arg(5);
++    if (flags & 4) v->sustain_rate = (int32_t)psp_arg(5);
+     if (flags & 8) v->release_rate = (int32_t)psp_arg(6);
++    pthread_mutex_unlock(&g_sas_lock);
+     psp_ret(SCE_KERNEL_ERROR_OK);
+ }
+ 
++static void hle_SetSL(void) {
++    SAS_LOG("sas: SetSL v%u sl=0x%X\n", psp_arg(1), psp_arg(2));
++    sas_voice *v = voice_arg();
++    if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
++    pthread_mutex_lock(&g_sas_lock);
++    v->sustain_level = (int32_t)psp_arg(2);
++    pthread_mutex_unlock(&g_sas_lock);
++    psp_ret(SCE_KERNEL_ERROR_OK);
++}
++
++/* Convert Sony PS1/PSP SPU packed rate (0 = fastest, max = slowest/off) to linear step. */
++static int32_t spu_rate_to_step(uint32_t rate, uint32_t max_val) {
++    if (rate >= max_val) return 0;
++    if (rate == 0) return 0x40000000;
++    uint32_t shift = rate >> 2;
++    if (shift >= 30) return 1;
++    int32_t step = (int32_t)((0x40000000u >> shift) / (4u + (rate & 3u)));
++    return step > 0 ? step : 1;
++}
++
+ static void hle_SetSimpleADSR(void) {
+     SAS_LOG("sas: SetSimpleADSR v%u 0x%X 0x%X\n", psp_arg(1), psp_arg(2), psp_arg(3));
+     sas_voice *v = voice_arg();
+     if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
+-    /* The packed form encodes rates in two 16-bit words. Without the exact
+-     * curve tables this is an approximation: fast attack, slow release. Audio
+-     * plays at the right pitch and duration; envelope shape is not exact. */
+-    v->attack_rate   = 0x40000000 / 64;
+-    v->decay_rate    = 0x40000000 / 512;
+-    v->sustain_level = 0x30000000;
+-    v->release_rate  = 0x40000000 / 256;
++    uint32_t env1 = psp_arg(2) & 0xFFFFu;
++    uint32_t env2 = psp_arg(3) & 0xFFFFu;
++    uint32_t ar = (env1 >> 8) & 0x7Fu;
++    uint32_t dr = (env1 >> 4) & 0x0Fu;
++    uint32_t sl = env1 & 0x0Fu;
++    uint32_t sr = (env2 >> 6) & 0x7Fu;
++    uint32_t rr = env2 & 0x1Fu;
++    pthread_mutex_lock(&g_sas_lock);
++    v->attack_rate   = spu_rate_to_step(ar, 0x7Fu);
++    v->decay_rate    = dr ? spu_rate_to_step(dr << 2, 0x7Fu) : 0;
++    v->sustain_level = (int32_t)(((uint64_t)(sl + 1u) * 0x40000000u) >> 4);
++    v->sustain_rate  = spu_rate_to_step(sr, 0x7Fu);
++    v->release_rate  = rr ? spu_rate_to_step(rr << 2, 0x7Fu) : 0x40000000;
++    pthread_mutex_unlock(&g_sas_lock);
+     psp_ret(SCE_KERNEL_ERROR_OK);
+ }
+ 
+@@ -334,6 +422,7 @@ static void hle_SetKeyOn(void) {
+     SAS_LOG("sas: KeyOn v%u\n", psp_arg(1));
+     sas_voice *v = voice_arg();
+     if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
++    pthread_mutex_lock(&g_sas_lock);
+     v->playing = 1;
+     v->ended = 0;
+     v->paused = 0;
+@@ -344,9 +433,11 @@ static void hle_SetKeyOn(void) {
+     v->frac = 0;
+     v->hist1 = v->hist2 = 0;
+     v->decoded_valid = 0;
++    v->interp_primed = 0;
+     v->env = 0;
+     v->env_state = ENV_ATTACK;
+-    if (!v->attack_rate) v->attack_rate = 0x40000000 / 64;
++    if (!v->attack_rate) v->attack_rate = 0x40000000;
++    pthread_mutex_unlock(&g_sas_lock);
+     psp_ret(SCE_KERNEL_ERROR_OK);
+ }
+ 
+@@ -354,8 +445,10 @@ static void hle_SetKeyOff(void) {
+     SAS_LOG("sas: KeyOff v%u\n", psp_arg(1));
+     sas_voice *v = voice_arg();
+     if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
++    pthread_mutex_lock(&g_sas_lock);
+     v->env_state = ENV_RELEASE;
+     if (!v->release_rate) v->release_rate = 0x40000000 / 256;
++    pthread_mutex_unlock(&g_sas_lock);
+     psp_ret(SCE_KERNEL_ERROR_OK);
+ }
+ 
+@@ -363,8 +456,10 @@ static void hle_SetPause(void) {
+     /* (sasCore, voiceBitmask, pause) */
+     uint32_t mask = psp_arg(1);
+     int pause = (int)psp_arg(2);
++    pthread_mutex_lock(&g_sas_lock);
+     for (int i = 0; i < SAS_VOICES; i++)
+         if (mask & (1u << i)) g_voice[i].paused = pause;
++    pthread_mutex_unlock(&g_sas_lock);
+     psp_ret(SCE_KERNEL_ERROR_OK);
+ }
+ 
+@@ -456,7 +551,7 @@ void psp_sas_register(void) {
+     psp_hle_register(0x019B25EB, "sceSasCore", "__sceSasSetADSR",           hle_SetADSR);
+     psp_hle_register(0x9EC3676A, "sceSasCore", "__sceSasSetADSRmode",       hle_accept);
+     psp_hle_register(0xCBCD4F79, "sceSasCore", "__sceSasSetSimpleADSR",     hle_SetSimpleADSR);
+-    psp_hle_register(0x5F9529F6, "sceSasCore", "__sceSasSetSL",             hle_accept);
++    psp_hle_register(0x5F9529F6, "sceSasCore", "__sceSasSetSL",             hle_SetSL);
+     psp_hle_register(0x76F01ACA, "sceSasCore", "__sceSasSetKeyOn",          hle_SetKeyOn);
+     psp_hle_register(0xA0CF2FA4, "sceSasCore", "__sceSasSetKeyOff",         hle_SetKeyOff);
+     psp_hle_register(0xA3589D81, "sceSasCore", "__sceSasCore",              hle_Core);
+diff --git a/src/hle/threadman.c b/src/hle/threadman.c
+index 81d2ed3..2e14fc9 100644
+--- a/src/hle/threadman.c
++++ b/src/hle/threadman.c
+@@ -1055,6 +1055,7 @@ void psp_threadman_sleep_exact(uint64_t us) {
+ }
+ 
+ static HOST_TLS uint64_t g_tls_frame_exit_us;   /* when this thread's last frame wait ended */
++static HOST_TLS uint64_t g_tls_frame_index;     /* per-thread position on the shared VBlank grid */
+ 
+ void psp_threadman_frame_wait(void) {
+     deliver_tick();
+@@ -1064,14 +1065,16 @@ void psp_threadman_frame_wait(void) {
+     if (g_frame_num && !g_clock_virtual) {
+         uint64_t now = mono_us();
+         if (g_frame_t0_us == 0) g_frame_t0_us = now;
+-        uint64_t dl = g_frame_t0_us + (g_frame_index + 1) * g_frame_num / g_frame_den;
+-        if (now > dl + 100000ull) {
+-            /* Severe lag: restart the timeline instead of trying to catch up. */
+-            g_frame_t0_us = now;
+-            g_frame_index = 0;
+-            dl = now + g_frame_num / g_frame_den;
+-        }
+-        g_frame_index++;
++        /* Pace each thread independently against the shared VBlank grid so
++         * secondary threads waiting on VBlank (e.g. ATRAC streaming) cannot
++         * steal frame slots from the main render loop. */
++        uint64_t cur_k = (now >= g_frame_t0_us)
++            ? ((now - g_frame_t0_us) * g_frame_den / g_frame_num) : 0;
++        uint64_t target = g_tls_frame_index ? (g_tls_frame_index + 1) : (cur_k + 1);
++        if (target <= cur_k || target > cur_k + 2) target = cur_k + 1;
++        g_tls_frame_index = target;
++        if (target > g_frame_index) g_frame_index = target;
++        uint64_t dl = g_frame_t0_us + target * g_frame_num / g_frame_den;
+         if (dl > now) wait_real_us = dl - now;
+     } else {
+         wait_real_us = g_clock_virtual ? 0 : REAL_TICK_US;
+diff --git a/src/vfpu.c b/src/vfpu.c
+index 7be40bd..3050fa3 100644
+--- a/src/vfpu.c
++++ b/src/vfpu.c
+@@ -646,7 +646,10 @@ void psp_vtfm(uint32_t vd, uint32_t vs, uint32_t vt, int size) {
+     for (int i = 0; i < size; i++) in[i] = psp_cpu.v[t[i]];
+     for (int r = 0; r < size; r++) {
+         float sum = 0.0f;
+-        for (int c = 0; c < size; c++) sum += m[c][r] * in[c];
++        /* Like vmmul, PSP VFPU vtfm computes dot(col_r(vs), vt) = vs^T * vt,
++         * which is why Sony/Konami math libraries pass the transposed view E100
++         * to transform a column vector by M100. */
++        for (int c = 0; c < size; c++) sum += m[r][c] * in[c];
+         out[r] = sum;
+     }
+     /* vd may be one of the sources, so write only after the whole result is
