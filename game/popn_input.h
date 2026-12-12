@@ -78,6 +78,14 @@ typedef struct {
     popn_hid_bind    hid_slots[POPN_SLOT_COUNT];      /* HID binding per slot */
     uint32_t         menu_map[POPN_SLOT_COUNT];       /* PSP button mask in Menus/Pause */
     char             device_match[256];        /* comma-separated name substrings or VID:PID hex */
+    /* Sync / Audio / Video overlay settings (persisted in controls.cfg) */
+    int              audio_offset_ms;          /* -150..+150 ms (BGM vs judgement) */
+    int              visual_offset_ms;         /* -150..+150 ms (Visual notes vs judgement) */
+    int              key_trim_ms;              /* 0..50 ms (keysounds ch2 trim) */
+    int              master_volume;            /* 0..100 % */
+    int              audio_buf_ms;             /* 10, 16, 32 ms */
+    int              vsync;                    /* 1=on, 0=off */
+    int              display_mode;             /* 0=windowed, 1=borderless, 2=fullscreen */
 } popn_input_config;
 
 /* Initialize defaults (CFVGBHNJM, standard HID b0..b10, Pop'n cabinet menu navigation). */
@@ -85,6 +93,25 @@ void popn_input_default_config(popn_input_config *cfg);
 
 /* Load controls.cfg over current defaults. Returns count of invalid entries (>=0), or -1 if open failed. */
 int popn_input_load_config(popn_input_config *cfg, const char *path, int verbose);
+
+/* Save full config (controls + sync/audio/video) back to controls.cfg. Returns 0 on success. */
+int popn_input_save_config(const popn_input_config *cfg, const char *path);
+
+/* Thread-safe copy/update of active runtime config. */
+void popn_input_get_config(popn_input_config *out);
+void popn_input_update_config(const popn_input_config *in);
+
+/* Formatting helpers for overlay UI. */
+void        popn_input_format_hid_bind(popn_hid_bind b, char *buf, size_t cap);
+const char *popn_input_psp_btn_name(uint32_t bit);
+
+/* Overlay input hook: called on the SDL input thread before game evaluation.
+ * Return 1 when the overlay is open to consume all input and silence the game. */
+typedef int (*popn_overlay_input_fn)(
+    const uint8_t *ks, int ks_len,
+    const psp_raw_joy_state *joys, int njoys,
+    uint32_t traditional_buttons, uint32_t kbd_buttons);
+void popn_input_set_overlay_hook(popn_overlay_input_fn fn);
 
 /* Install config + register window.c callbacks (classifier, input hook, F6 hotkey). */
 void popn_input_install(const popn_input_config *cfg);

@@ -15,6 +15,7 @@ add_executable(popn2-game
     hle_popn2.c
     at3_dec.c
     popn_input.c
+    popn_overlay.c
     ${gen_srcs}
 )
 

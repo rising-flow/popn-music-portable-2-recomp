@@ -14,6 +14,7 @@
 #include <psprecomp/window.h>
 
 #include "popn_input.h"
+#include "popn_overlay.h"
 
 #include <SDL.h>
 
@@ -201,6 +202,7 @@ static void print_help(const char *argv0) {
         "  --timeout <sec>       Watchdog timeout in seconds (0 = disabled)\n"
         "  --test-keymap <file>  Validate keymap file with SDL2 and exit\n"
         "  --test-controls       Run automated dual-input (Traditional + Arcade + HID) self-tests\n"
+        "  --test-overlay        Run automated In-Game Overlay self-tests\n"
         "  --list-controllers    List connected Traditional & Arcade HID controllers and exit\n"
         "  --monitor-hid <sec>   List controllers and print live raw HID button presses for N seconds\n"
         "  --help                Show this help\n",
@@ -216,6 +218,7 @@ int main(int argc, char **argv) {
     const char *capture     = NULL;
     const char *test_km     = NULL;
     int test_controls       = 0;
+    int test_overlay        = 0;
     int list_ctrls          = 0;
     int monitor_hid_sec     = 0;
     int scale               = 2;
@@ -248,6 +251,8 @@ int main(int argc, char **argv) {
             test_km = argv[++i];
         } else if (!strcmp(argv[i], "--test-controls")) {
             test_controls = 1;
+        } else if (!strcmp(argv[i], "--test-overlay")) {
+            test_overlay = 1;
         } else if (!strcmp(argv[i], "--list-controllers")) {
             list_ctrls = 1;
         } else if (!strcmp(argv[i], "--monitor-hid") && i + 1 < argc) {
@@ -263,6 +268,10 @@ int main(int argc, char **argv) {
         char ctrl_path[1200] = "";
         int found = resolve_controls_path(controls_arg, ctrl_path, sizeof ctrl_path);
         return popn_input_run_self_tests(found ? ctrl_path : NULL);
+    }
+
+    if (test_overlay) {
+        return popn_overlay_run_self_tests();
     }
 
     if (list_ctrls) {
@@ -341,10 +350,12 @@ int main(int argc, char **argv) {
 
     /* Load unified Pop'n Arcade + HID controls BEFORE psp_window_start() so the
      * joystick classifier is active when SDL enumerates connected controllers. */
+    char active_ctrl_path[1200] = "controls.cfg";
     {
         popn_input_config ctrl_cfg;
         char ctrl_path[1200] = "";
         if (resolve_controls_path(controls_arg, ctrl_path, sizeof ctrl_path)) {
+            snprintf(active_ctrl_path, sizeof active_ctrl_path, "%s", ctrl_path);
             int bad = popn_input_load_config(&ctrl_cfg, ctrl_path, 1);
             if (bad > 0) {
                 fprintf(stderr, "popn2: warning: %d invalid entries in %s\n", bad, ctrl_path);
@@ -353,6 +364,14 @@ int main(int argc, char **argv) {
             popn_input_default_config(&ctrl_cfg);
             fprintf(stdout, "popn2: no controls.cfg found, using built-in Arcade defaults (CFVGBHNJM + HID)\n");
         }
+        /* Apply saved WASAPI buffer & VSync defaults if user didn't override via env */
+        if (!getenv("EMOTIONALSENSE_AUDIO_BUF_MS") && ctrl_cfg.audio_buf_ms > 0) {
+            char b[32]; snprintf(b, sizeof b, "EMOTIONALSENSE_AUDIO_BUF_MS=%d", ctrl_cfg.audio_buf_ms);
+            _putenv(b);
+        }
+        if (!getenv("EMOTIONALSENSE_VSYNC")) {
+            _putenv(ctrl_cfg.vsync ? "EMOTIONALSENSE_VSYNC=1" : "EMOTIONALSENSE_VSYNC=0");
+        }
         popn_input_install(&ctrl_cfg);
     }
 
@@ -360,6 +379,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "popn2: psp_window_start failed\n");
         return 1;
     }
+
+    popn_overlay_init(active_ctrl_path);
 
     /* Apply keymap AFTER psp_window_start() so Windows SDL2 keyboard tables are initialized! */
     if (resolve_keymap_path(keymap_arg, keymap_path, sizeof keymap_path)) {
@@ -388,9 +409,9 @@ int main(int argc, char **argv) {
             (unsigned long long)psp_threadman_started());
 
     while (!psp_window_closed() && !psp_exit_requested()) {
-        if (psp_window_take_escape() > 0) {
-            psp_window_request_close();
-            break;
+        int esc_n = psp_window_take_escape();
+        while (esc_n-- > 0) {
+            popn_overlay_on_escape();
         }
         psp_threadman_yield();
         if (max_frames > 0 && psp_display_vblanks() >= (uint64_t)max_frames) {

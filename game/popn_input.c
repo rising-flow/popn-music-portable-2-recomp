@@ -236,6 +236,14 @@ void popn_input_default_config(popn_input_config *cfg) {
     cfg->menu_map[POPN_SLOT_SELECT] = POPN_BTN_SELECT;   /* Select:   Select */
 
     snprintf(cfg->device_match, sizeof cfg->device_match, "popn,pop'n,gamo2,djdao,dao,yuancon,asc");
+
+    cfg->audio_offset_ms  = 0;
+    cfg->visual_offset_ms = 0;
+    cfg->key_trim_ms      = 0;
+    cfg->master_volume    = 100;
+    cfg->audio_buf_ms     = 16;
+    cfg->vsync            = 1;
+    cfg->display_mode     = 0;
 }
 
 int popn_input_load_config(popn_input_config *cfg, const char *path, int verbose) {
@@ -319,6 +327,19 @@ int popn_input_load_config(popn_input_config *cfg, const char *path, int verbose
                 }
             }
             if (!matched) ok = 0;
+        } else if (eq_ci(section, "sync")) {
+            if (eq_ci(k, "audio_offset_ms"))       { int x = atoi(v); cfg->audio_offset_ms  = x < -150 ? -150 : x > 150 ? 150 : x; }
+            else if (eq_ci(k, "visual_offset_ms")) { int x = atoi(v); cfg->visual_offset_ms = x < -150 ? -150 : x > 150 ? 150 : x; }
+            else if (eq_ci(k, "key_trim_ms"))      { int x = atoi(v); cfg->key_trim_ms      = x < 0 ? 0 : x > 50 ? 50 : x; }
+            else ok = 0;
+        } else if (eq_ci(section, "audio")) {
+            if (eq_ci(k, "master_volume"))         { int x = atoi(v); cfg->master_volume = x < 0 ? 0 : x > 100 ? 100 : x; }
+            else if (eq_ci(k, "audio_buf_ms"))     { int x = atoi(v); cfg->audio_buf_ms  = (x == 10 || x == 16 || x == 32) ? x : 16; }
+            else ok = 0;
+        } else if (eq_ci(section, "video")) {
+            if (eq_ci(k, "vsync"))                 cfg->vsync = parse_bool(v, &ok);
+            else if (eq_ci(k, "display_mode"))     { int x = atoi(v); cfg->display_mode = x < 0 ? 0 : x > 2 ? 2 : x; }
+            else ok = 0;
         } else {
             ok = 0;
         }
@@ -586,6 +607,75 @@ static int cb_classify_joy(const char *name, uint16_t vid, uint16_t pid,
     return popn_input_classify_device(&g_cfg, name, vid, pid, is_gamecontroller, num_buttons);
 }
 
+static popn_overlay_input_fn g_overlay_input_hook = NULL;
+
+void popn_input_set_overlay_hook(popn_overlay_input_fn fn) {
+    g_overlay_input_hook = fn;
+}
+
+void popn_input_get_config(popn_input_config *out) {
+    if (out) *out = g_cfg;
+}
+
+void popn_input_update_config(const popn_input_config *in) {
+    if (in) g_cfg = *in;
+}
+
+void popn_input_format_hid_bind(popn_hid_bind b, char *buf, size_t cap) {
+    fmt_hid_bind(b, buf, cap);
+}
+
+const char *popn_input_psp_btn_name(uint32_t bit) {
+    return psp_btn_name(bit);
+}
+
+int popn_input_save_config(const popn_input_config *cfg, const char *path) {
+    if (!cfg || !path || !path[0]) return -1;
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+
+    fprintf(f, "# Pop'n Music Portable 2 (ULJM05959) - Configuracao Unificada de Controles e Overlay\n\n");
+    fprintf(f, "[general]\n");
+    fprintf(f, "arcade_keyboard = %d\n", cfg->arcade_keyboard);
+    fprintf(f, "arcade_hid = %d\n", cfg->arcade_hid);
+    fprintf(f, "arcade_hid_auto = %d\n", cfg->arcade_hid_auto);
+    fprintf(f, "kbd_menu_arrows = %d\n", cfg->kbd_menu_arrows);
+    fprintf(f, "kbd_trad_in_gameplay = %d\n", cfg->kbd_trad_in_gameplay);
+    fprintf(f, "read_live_keyconfig = %d\n", cfg->read_live_keyconfig);
+    fprintf(f, "arcade_start_combo = %d\n", cfg->arcade_start_combo);
+    fprintf(f, "arcade_device_match = %s\n\n", cfg->device_match);
+
+    fprintf(f, "[arcade_keyboard]\n");
+    for (int i = 0; i < POPN_SLOT_COUNT; i++) {
+        const char *kn = cfg->kbd_slots[i] > 0 ? SDL_GetScancodeName((SDL_Scancode)cfg->kbd_slots[i]) : "none";
+        if (!kn || !kn[0]) kn = "none";
+        fprintf(f, "%s = %s\n", k_slot_names[i], kn);
+    }
+    fprintf(f, "\n[arcade_hid]\n");
+    for (int i = 0; i < POPN_SLOT_COUNT; i++) {
+        char hb[32];
+        fmt_hid_bind(cfg->hid_slots[i], hb, sizeof hb);
+        fprintf(f, "%s = %s\n", k_slot_names[i], hb);
+    }
+    fprintf(f, "\n[arcade_menu]\n");
+    for (int i = 0; i < POPN_SLOT_COUNT; i++) {
+        fprintf(f, "%s = %s\n", k_slot_names[i], psp_btn_name(cfg->menu_map[i]));
+    }
+    fprintf(f, "\n[sync]\n");
+    fprintf(f, "audio_offset_ms = %d\n", cfg->audio_offset_ms);
+    fprintf(f, "visual_offset_ms = %d\n", cfg->visual_offset_ms);
+    fprintf(f, "key_trim_ms = %d\n", cfg->key_trim_ms);
+    fprintf(f, "\n[audio]\n");
+    fprintf(f, "master_volume = %d\n", cfg->master_volume);
+    fprintf(f, "audio_buf_ms = %d\n", cfg->audio_buf_ms);
+    fprintf(f, "\n[video]\n");
+    fprintf(f, "vsync = %d\n", cfg->vsync);
+    fprintf(f, "display_mode = %d\n", cfg->display_mode);
+
+    fclose(f);
+    return 0;
+}
+
 static void cb_input_hook(
     const uint8_t *ks, int ks_len, int alt,
     const psp_raw_joy_state *joys, int njoys,
@@ -593,6 +683,12 @@ static void cb_input_hook(
     uint32_t *out_buttons, uint8_t *ax, uint8_t *ay, uint32_t *trig, int *moved)
 {
     (void)ax; (void)ay; (void)trig; (void)moved;
+    if (g_overlay_input_hook &&
+        g_overlay_input_hook(ks, ks_len, joys, njoys, traditional_buttons, kbd_buttons)) {
+        *out_buttons = 0;
+        *ax = 128; *ay = 128; *trig = 0; *moved = 0;
+        return;
+    }
     popn_arcade_mode m = (popn_arcade_mode)atomic_load(&g_mode);
     int is_gameplay = (m == POPN_MODE_FORCE_GAMEPLAY) ? 1
                     : (m == POPN_MODE_FORCE_MENU)     ? 0
